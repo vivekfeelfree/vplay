@@ -44,7 +44,7 @@ def sweep_and_sniff(duration_sec=3.0):
         return rx[1:]
 
     print("======================================================================")
-    print("📡 STEP 1: SCANNING ALL 80 RF CHANNELS FOR GAMEPAD CARRIER SIGNALS...")
+    print("📡 STEP 1: SCANNING RF CHANNELS 0-125 FOR CARRIER ACTIVITY (ANY SOURCE)...")
     print("   KEEP PRESSING BUTTONS ON YOUR CONTROLLER REPEATEDLY NOW!")
     print("======================================================================\n")
     active_chs = {}
@@ -56,24 +56,32 @@ def sweep_and_sniff(duration_sec=3.0):
     w_reg(0x06, 0x0F)
     w_reg(0x11, 16)
     w_buf(0x0A, b"\xE7\xE7\xE7\xE7\xE7")
-    ce.value(1)
-    for ch in range(0, 81, 2):
-        w_reg(0x05, ch)
-        time.sleep_ms(8)
-        rpd = r_reg(0x09) & 0x01
-        st = r_reg(0x07)
-        if rpd or (st & 0x40):
-            active_chs[ch] = active_chs.get(ch, 0) + 1
-            w_reg(0x07, 0x40)
+    csn.value(0)  # FLUSH_RX: a full RX FIFO left by a sniffer run blinds the detector
+    spi.write(bytes([0xE2]))
+    csn.value(1)
+    # Register 0x09 only updates when the chip leaves RX (CE low) on the Si24R1, so each
+    # sample is CE low -> channel -> CE high -> listen -> CE low -> read. 20 passes x 126 ch.
+    for _ in range(20):
+        for ch in range(126):
+            ce.value(0)
+            w_reg(0x05, ch)
+            ce.value(1)
+            time.sleep_us(300)
+            ce.value(0)
+            rpd = r_reg(0x09) & 0x01
+            st = r_reg(0x07)
+            if rpd or (st & 0x40):
+                active_chs[ch] = active_chs.get(ch, 0) + 1
+                w_reg(0x07, 0x40)
     if active_chs:
-        print("🎉 Active RF Channels Detected:", active_chs)
+        print("Busy channels (detections out of 20):", active_chs)
         best_ch = max(active_chs, key=active_chs.get)
         print(
-            "   Locking onto Active Controller Channel %d (2.%03d GHz)...\n"
-            % (best_ch, 400 + best_ch)
+            "   Listening on the busiest channel %d (2.%03d GHz). Without a baseline this may be"
+            " Wi-Fi/Bluetooth, not the controller (use `vplay survey`).\n" % (best_ch, 400 + best_ch)
         )
     else:
-        print("⚠️ No strong carrier burst on channel sweep. Defaulting to CH 38 (2438 MHz)...\n")
+        print("⚠️ No carrier detected. Falling back to CH 38 (2438 MHz, an unverified default)...\n")
         best_ch = 38
     print("======================================================================")
     print("🎮 STEP 2: PROMISCUOUS PACKET INTERCEPTOR LOCKED ON CHANNEL %d" % best_ch)

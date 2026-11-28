@@ -89,14 +89,15 @@ class NRF24Controller:
             rf_setup |= 1 << 5
         elif data_rate == "2M":
             rf_setup |= 1 << 3
-        if power_dbm >= 7:
-            rf_setup |= 0x07
-        elif power_dbm >= 0:
-            rf_setup |= 0x06
-        elif power_dbm >= -6:
-            rf_setup |= 0x04
-        else:
-            rf_setup |= 0x02
+        # Si24R1 RF_PWR is 3 bits (datasheet Rev 1.2): pick the strongest level that does not
+        # exceed power_dbm. (The nRF24L01+ only uses bits 2:1: -18/-12/-6/0 dBm.)
+        si24r1_levels = ((7, 7), (4, 6), (3, 5), (1, 4), (0, 3), (-4, 2), (-6, 1), (-12, 0))
+        code = 0
+        for dbm, c in si24r1_levels:  # (MicroPython's next() takes no default argument)
+            if power_dbm >= dbm:
+                code = c
+                break
+        rf_setup |= code
         self.write_reg(self.RF_SETUP, rf_setup)
 
     def set_address_width(self, width):
@@ -127,15 +128,30 @@ class NRF24Controller:
         self.write_reg(self.STATUS, 0x70)
         return rx[1:]
 
-    def sweep_channels(self, start_ch=0, end_ch=80, delay_ms=8):
+    def sweep_channels(self, start_ch=0, end_ch=125, delay_ms=8):
+        # Register 0x09 only updates when the chip leaves RX (CE low) on the Si24R1, so drop
+        # CE before every read. CRC is forced on during the sweep: in the CRC-off sniffer
+        # setup noise fills the RX FIFO and 0x09 never read 1 on the lab module. Restores
+        # CONFIG afterwards and leaves CE low.
         results = []
+        saved_config = self.read_reg(self.CONFIG)
+        self.ce_pin.value(0)
+        self.write_reg(self.CONFIG, 0x0B)  # PWR_UP | PRIM_RX | EN_CRC
+        self.csn_pin.value(0)
+        self.spi.write(bytes([self.FLUSH_RX]))
+        self.csn_pin.value(1)
+        time.sleep_ms(5)
         for ch in range(start_ch, end_ch + 1):
+            self.ce_pin.value(0)
             self.set_channel(ch)
+            self.ce_pin.value(1)
             time.sleep_ms(delay_ms)
+            self.ce_pin.value(0)
             rpd = self.read_reg(self.RPD) & 0x01
             status = self.read_reg(self.STATUS)
             if rpd or (status & 0x40):
                 results.append((ch, rpd, status))
+        self.write_reg(self.CONFIG, saved_config)
         return results
 
     def dump_full_diagnostics(self):

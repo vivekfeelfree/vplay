@@ -17,22 +17,32 @@ class LatchRadio:
     """Si24R1-like register file: 0x09 only updates when CE falls (RX -> standby)."""
 
     def __init__(self, busy_channels):
-        self.regs = {0x00: 0x08, 0x05: 0x02, 0x06: 0x0F, 0x09: 0}
+        self.regs = {0x00: 0x08, 0x01: 0x3F, 0x02: 0x03, 0x03: 0x03, 0x05: 0x02, 0x06: 0x0F,
+                     0x07: 0x0E, 0x09: 0, 0x11: 0, 0x0A: bytes([0xE7] * 5)}
         self.busy = set(busy_channels)
         self.ce = 0
+        self.flushes = 0
+        self.sample_configs = set()  # (CONFIG, SETUP_AW, RX_ADDR_P0) seen at each sample
 
     def set_ce(self, v):
         if self.ce and not v:  # falling edge: latch the detector for the current channel
+            self.sample_configs.add((self.regs[0x00], self.regs[0x03], self.regs[0x0A]))
             rx_on = self.regs[0x00] & 0x03 == 0x03
             self.regs[0x09] = int(rx_on and self.regs[0x05] in self.busy)
         self.ce = v
 
     def transfer(self, tx):
         cmd = tx[0]
+        if cmd == 0xE2:  # FLUSH_RX
+            self.flushes += 1
+            return b"\x0e"
+        a = cmd & 0x1F
         if cmd < 0x20:
-            return bytes([0x0E, self.regs.get(cmd & 0x1F, 0)])
-        self.regs[cmd & 0x1F] = tx[1]
-        return b"\x0e\x00"
+            if a == 0x0A:
+                return b"\x0e" + self.regs[0x0A][: len(tx) - 1]
+            return bytes([0x0E, self.regs.get(a, 0)])
+        self.regs[a] = bytes(tx[1:]) if a == 0x0A else tx[1]
+        return b"\x0e" + b"\x00" * (len(tx) - 1)
 
 
 def run_payload(radio: LatchRadio, args: dict, pins: Pins | None = None) -> dict:
@@ -157,3 +167,17 @@ def test_run_session_interleaves_and_keeps_partial_record(monkeypatch, tmp_path)
         survey.run_session(object(), Pins(), rounds=3, passes=10, prompt=interrupting,
                            log=lambda m: None, record=record)
     assert [r["condition"] for r in record["runs"]] == ["A", "B"]
+
+
+def test_payload_takes_a_known_setup_even_after_a_sniffer_run():
+    """Measured on the lab module: in the CRC-off 55 55 55 sniffer setup the detector never
+    reads 1, so the survey must not inherit it, and must put it back afterwards."""
+    radio = LatchRadio(busy_channels={60})
+    sniffer = {0x00: 0x03, 0x01: 0x00, 0x02: 0x01, 0x03: 0x01, 0x11: 32, 0x0A: bytes([0x55] * 5)}
+    radio.regs.update(sniffer)
+    res = run_payload(radio, {"passes": 3, "listen_us": 300, "rf_setup": 0x0F, "first": 0, "last": 125})
+    assert res["counts"][60] == 3
+    assert radio.sample_configs == {(0x0B, 0x03, bytes([0xE7] * 5))}  # CRC on, 5-byte default
+    assert radio.flushes >= 2  # emptied before and after
+    for a, v in sniffer.items():
+        assert radio.regs[a] == v

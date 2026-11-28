@@ -57,14 +57,23 @@ def run_live_rf_exercise():
     w_reg(0x02, 0x01)
     w_reg(0x03, 0x03)
     w_reg(0x06, 0x0F)
-    ce.value(1)
+    # Default 5-byte address + CRC on + empty RX FIFO: in the CRC-off 55 55 55 sniffer
+    # setup noise fills the FIFO and the carrier detector never read 1 (lab module).
+    w_buf(0x0A, bytes([0xE7] * 5))
+    csn.value(0)
+    spi.write(bytes([0xE2]))  # FLUSH_RX
+    csn.value(1)
 
     rpd_counts = {}
     scan_start = time.time()
     while time.time() - scan_start < 8.0:
-        for ch in range(0, 81, 2):
+        for ch in range(126):
+            # Register 0x09 only updates when the chip leaves RX (CE low) on the Si24R1.
+            ce.value(0)
             w_reg(0x05, ch)
+            ce.value(1)
             time.sleep_us(250)
+            ce.value(0)
             rpd = r_reg(0x09) & 0x01
             st = r_reg(0x07)
             if rpd or (st & 0x40):
@@ -73,11 +82,11 @@ def run_live_rf_exercise():
 
     print("--- SPECTRUM CARRIER SCAN RESULTS ---")
     if not rpd_counts:
-        print("⚠️ No RF carrier bursts detected! Using fallback channels [10, 25, 38, 48, 58, 64, 76]")
+        print("⚠️ No RF carrier bursts detected! Using unverified fallback channels [10, 25, 38, 48, 58, 64, 76]")
         active_channels = [38, 48, 58, 10, 25, 64, 76]
     else:
         sorted_chs = sorted(rpd_counts.items(), key=lambda x: x[1], reverse=True)
-        print("Detected RF Carrier Activity on Channels:")
+        print("Detected RF carrier activity (any source; no baseline, use `vplay survey`):")
         for ch, cnt in sorted_chs[:6]:
             bar = "#" * min(cnt, 25)
             print("  Channel %2d (2.%03d GHz) : %-25s (%d bursts)" % (ch, 400 + ch, bar, cnt))

@@ -163,6 +163,13 @@
   10. **Controlled survey tool:** Added `vplay survey` (`rf_survey` preset + `vplay/survey.py`).
      - It alternates A (all controllers' batteries out), B (one controller on, idle) and C (one button held) over several rounds, and saves every run's raw counts with timestamps.
      - A channel is attributed only if it beats A in every round and passes a one-sided two-proportion z-test with a Bonferroni correction over 126 channels.
+  11. **Sniffer setup blinds the carrier detector (measured):** Same sweep code, two setups, interleaved over 2 rounds of 25 passes:
+     - CRC on, 5-byte `E7` address: 9 and 10 detections, RX FIFO empty.
+     - The driver's sniffer setup (CRC off, 3-byte `55 55 55`): 0 and 0 detections, RX FIFO full.
+     - The mechanism is not determined: per the datasheet, RSSI also updates on every "valid" packet, and with CRC off noise qualifies; or the full FIFO may matter.
+     - Sweeps (`rf_survey`, `rf_sweep`, `live_exercise`, `nrf24_driver.sweep_channels`) now force CRC on, the default address and an empty FIFO, and read with CE low over channels 0-125.
+     - Checked on hardware: starting from the sniffer setup, `survey quick` still detected channels 54-67 and restored the sniffer setup afterwards.
+  12. **Driver power mapping fixed:** `nrf24_driver.set_rf_config()` used nRF24L01+ power codes. On the Si24R1, "0 dBm" gave +4 dBm and "-6 dBm" gave +1 dBm. It now uses the Si24R1 table; verified writes were +7->0x0F, +4->0x0E, 0->0x0B, -6->0x09, -12->0x08.
 * **Open questions:**
   - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).
