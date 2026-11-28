@@ -170,6 +170,25 @@
      - Sweeps (`rf_survey`, `rf_sweep`, `live_exercise`, `nrf24_driver.sweep_channels`) now force CRC on, the default address and an empty FIFO, and read with CE low over channels 0-125.
      - Checked on hardware: starting from the sniffer setup, `survey quick` still detected channels 54-67 and restored the sniffer setup afterwards.
   12. **Driver power mapping fixed:** `nrf24_driver.set_rf_config()` used nRF24L01+ power codes. On the Si24R1, "0 dBm" gave +4 dBm and "-6 dBm" gave +1 dBm. It now uses the Si24R1 table; verified writes were +7->0x0F, +4->0x0E, 0->0x0B, -6->0x09, -12->0x08.
+  13. **First controlled controller survey (`captures/survey-20261128-together.json`):**
+     - Setup: game stick off; one unpaired controller about 30 cm from the radio module; the second controller without batteries throughout; home Wi-Fi in normal use (Fire TV + laptop).
+     - Conditions: A = batteries out, B = on and idle, C = one button held, D = same button tapped about 2/s.
+     - Protocol: 3 interleaved rounds A->B->C->D, 300 passes x 126 channels per run, 2 Mbps receive setting, 300 us listen, CE-low latch reads.
+     - Detections per run:
+
+       | Round | A | B | C | D |
+       | :--- | :--- | :--- | :--- | :--- |
+       | 1 | 141 | 482 | 432 | 391 |
+       | 2 | 154 | 625 | 499 | 465 |
+       | 3 | 156 | 567 | 475 | 457 |
+
+     - **Established:** with batteries in, activity appears in three bands, about channels 7-16, 32-41 and 53-56. It is zero or near zero in every baseline and higher in every powered round, and attributed for B, C and D by `vplay survey analyze` (every round higher than A and p < 4e-4). So **the unpaired, idle controller transmits**. Holding or tapping a button made no visible difference.
+     - **Not the controller:** channels about 54-69 appear in all three baselines (rate about 0.04 per sample), most likely Wi-Fi. That includes Session 8's "channel 58".
+     - **Not established:**
+       - Whether the controller really occupies about 10 channels per band. A strong nearby signal through the LNA may trigger the -60 dBm detector on neighboring channels too.
+       - Where the third band ends, because it is masked by the Wi-Fi above channel 56.
+       - What makes the bands coincide with Wi-Fi channels 1/6/11.
+       - The z-test treats samples as independent, so its p-values are optimistic. The 3-of-3 rounds with a zero baseline is the robust evidence.
 * **Open questions:**
   - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).

@@ -158,6 +158,11 @@ vplay/
    * With a 3-byte address width (`SETUP_AW = 0x01`), address `0x55 0x55 0x55`, CRC disabled (`EN_CRC = 0`) and 32-byte payloads, the radio returned **138 raw frames** on Channel 58. In this mode any 2.4 GHz energy can produce "frames". With no gamepad-off comparison and no saved capture, it is not established that any of them came from the controller.
    * Note: the Si24R1 datasheet (Rev 1.2, `TX_ADDR`) warns that an address whose highest byte is `0xFF`, `0x00`, `0xA5`, `0x5A`, `0xAA` or `0x55` "may lead to receiving failure". This sniffing trick relies on exactly such an address, so expect it to be lossy.
 
+4. **Controlled survey: the unpaired controller transmits (2026-11-28):**
+   * `vplay survey`, 3 interleaved rounds, one controller about 30 cm away, game stick off. With batteries in (idle, button held, or tapped) carrier activity appeared in three bands, about **channels 7-16, 32-41 and 53-56**. It was absent in all three battery-out baselines and present in all three powered rounds.
+   * The activity around channels 54-69 (including Session 8's "channel 58") appears in every baseline, so it is ambient (most likely Wi-Fi), not the controller.
+   * Not yet known: whether the controller really spans about 10 channels per band (a strong nearby signal can trigger neighboring channels), and its data rate, address and packet format. Details and raw data: JOURNAL.md Session 10 item 13 and `captures/survey-20261128-together.json`.
+
 Register and pin facts used by `vplay agent` / `vplay/decode.py` are cross-checked against the sources listed in [datasheets/README.md](./datasheets/README.md#-references-used-by-the-decoder) and against the lab board itself.
 
 ---

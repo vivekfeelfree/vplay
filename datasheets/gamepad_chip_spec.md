@@ -13,6 +13,8 @@ This document contains the reverse-engineered hardware architecture and componen
 | U1 is a BK2461 / XN297L / HS6200 equivalent | Hypothesis, not confirmed (no die/marking identification yet) |
 | "Channels 70–84", "1 Mbps or 250 kbps", 4-byte payload layout below | Hypothesis from typical designs; **contradicted or unconfirmed** by the observations above |
 | Button pads pull to GND when pressed | Hypothesis (typical matrix design), not measured |
+| **The unpaired, idle controller transmits**, with carrier activity in three bands, about channels 7-16, 32-41 and 53-56 (2.407-2.416, 2.432-2.441, 2.453-2.456 GHz) | **Observed** in a controlled survey (JOURNAL.md Session 10 item 13; `captures/survey-20261128-together.json`). Zero or near-zero in all 3 battery-out baselines and higher in all 3 powered rounds. Holding or tapping a button made no visible difference |
+| The controller uses about 10 channels per band, or hops within them | Not established: at 30 cm a strong signal may trigger neighboring channels; the upper band is masked by Wi-Fi above channel 56 |
 
 ---
 
@@ -70,7 +72,7 @@ Commercial 2.4 GHz retro game controllers with standard SOP-16 integrated chips 
 
 Starting assumptions for emulating or sniffing this controller with the **ESP32 + SI24R1/nRF24L01+** setup. These are **unverified**; see Evidence Status above:
 
-* **Frequency Range:** 2.400 GHz – 2.4835 GHz (typical designs use channels 70–84; this controller's channels have not been measured yet, see Evidence Status)
+* **Frequency Range:** 2.400 GHz – 2.4835 GHz (typical designs use channels 70–84; this controller showed activity in bands around channels 7-16, 32-41 and 53-56, see Evidence Status)
 * **Modulation:** GFSK
 * **Data Rate:** 1 Mbps or 250 kbps
 * **Payload Structure:** 4-Byte Bitmask
