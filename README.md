@@ -148,10 +148,10 @@ vplay/
 1. **Transceiver Registers Read Over SPI:**
    * `CONFIG = 0x08`, `EN_AA = 0x3F`, `STATUS = 0x0E`, `TX_ADDR = E7:E7:E7:E7:E7` match the reset values in both the nRF24L01+ and Si24R1 datasheets.
    * `RF_SETUP` reads `0x0F` (2 Mbps, +7 dBm on the Si24R1), but **both datasheets give a reset value of `0x0E`** (2 Mbps; +4 dBm on the Si24R1). A power-cycle test confirmed `0x0F` is this module's own power-on value: `RF_SETUP = 0x0E` and `RF_CH = 42` were written, the board was unplugged, and it came back with `RF_CH = 0x02`, proving the radio lost power, but `RF_SETUP = 0x0F`. So this module does not follow the Si24R1 datasheet here (possibly a clone or another silicon revision). `vplay agent snapshot` marks it `*` because it differs from the datasheet.
-2. **Frequency Hopping Spread Spectrum (FHSS):**
-   * Carrier activity observed on **Channel 38 (2.438 GHz)**, **Channel 48 (2.448 GHz)**, and **Channel 58 (2.458 GHz)**, i.e. across 2.438–2.458 GHz.
-3. **Airlink Packet Interception Breakthrough:**
-   * Configured 3-byte address width (`SETUP_AW = 0x01`), preamble match `0x55 0x55 0x55`, hardware CRC disabled (`EN_CRC = 0`), and 32-byte payload length, capturing **138 raw wireless frames over the air** on Channel 58.
+2. **Carrier sweeps (not yet attributed to the gamepad):**
+   * Single RPD sweeps reported activity on **Channel 38 (2.438 GHz)**, **48 (2.448 GHz)** and **58 (2.458 GHz)**, with the busy channel changing between runs and sometimes no activity at all. "The gamepad hops (FHSS)" was an explanation, not a measurement. There was no gamepad-off baseline and no saved data, and these frequencies lie inside common Wi-Fi channels (6–11), so the activity may be unrelated to the controller.
+3. **Raw frame capture (not yet attributed to the gamepad):**
+   * With a 3-byte address width (`SETUP_AW = 0x01`), address `0x55 0x55 0x55`, CRC disabled (`EN_CRC = 0`) and 32-byte payloads, the radio returned **138 raw frames** on Channel 58. In this mode any 2.4 GHz energy can produce "frames". With no gamepad-off comparison and no saved capture, it is not established that any of them came from the controller.
    * Note: the Si24R1 datasheet (Rev 1.2, `TX_ADDR`) warns that an address whose highest byte is `0xFF`, `0x00`, `0xA5`, `0x5A`, `0xAA` or `0x55` "may lead to receiving failure". This sniffing trick relies on exactly such an address, so expect it to be lossy.
 
 Register and pin facts used by `vplay agent` / `vplay/decode.py` are cross-checked against the sources listed in [datasheets/README.md](./datasheets/README.md#-references-used-by-the-decoder) and against the lab board itself.

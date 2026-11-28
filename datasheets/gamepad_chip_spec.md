@@ -8,8 +8,8 @@ This document contains the reverse-engineered hardware architecture and componen
 | Claim | Status |
 | :--- | :--- |
 | Board marking `2.4-NEW-XB-1`, SOP-16 U1, 16 MHz crystal, PCB antenna, 2×AAA | Observed (PCB photo) |
-| Carrier activity on channels 38 / 48 / 58 (2.438–2.458 GHz), consistent with FHSS | Observed (JOURNAL.md, Session 8) |
-| 138 raw frames captured on channel 58 with the radio set to 2 Mbps, CRC off, 3-byte `55 55 55` address | Observed (JOURNAL.md, Session 8). The controller's true data rate and framing are **not** established by this capture |
+| RPD activity on channels 38 / 48 / 58 (2.438–2.458 GHz) | Reported from single sweeps (JOURNAL.md, Session 8). **Not attributed to the controller:** no gamepad-off baseline, no saved data, and the band overlaps Wi-Fi channels 6–11. FHSS is an untested explanation |
+| 138 raw frames on channel 58 (2 Mbps, CRC off, 3-byte `55 55 55` address) | Reported (JOURNAL.md, Session 8). **Not attributed to the controller:** this mode turns any 2.4 GHz energy into frames, and there was no gamepad-off comparison or saved capture |
 | U1 is a BK2461 / XN297L / HS6200 equivalent | Hypothesis, not confirmed (no die/marking identification yet) |
 | "Channels 70–84", "1 Mbps or 250 kbps", 4-byte payload layout below | Hypothesis from typical designs; **contradicted or unconfirmed** by the observations above |
 | Button pads pull to GND when pressed | Hypothesis (typical matrix design), not measured |
@@ -70,7 +70,7 @@ Commercial 2.4 GHz retro game controllers with standard SOP-16 integrated chips 
 
 Starting assumptions for emulating or sniffing this controller with the **ESP32 + SI24R1/nRF24L01+** setup. These are **unverified**; see Evidence Status above:
 
-* **Frequency Range:** 2.400 GHz – 2.4835 GHz (typical designs use channels 70–84, but this controller was observed on channels 38 / 48 / 58)
+* **Frequency Range:** 2.400 GHz – 2.4835 GHz (typical designs use channels 70–84; this controller's channels have not been measured yet, see Evidence Status)
 * **Modulation:** GFSK
 * **Data Rate:** 1 Mbps or 250 kbps
 * **Payload Structure:** 4-Byte Bitmask

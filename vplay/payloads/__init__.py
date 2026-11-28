@@ -122,14 +122,14 @@ PRESET_LIST: tuple[Preset, ...] = (
     Preset(
         key="sniffer_live",
         title="🎮 Live 2.4GHz Gamepad Packet Sniffer & Logger",
-        desc="Listens for 3.0 seconds on Channel 58 (2458 MHz), capturing raw 32-byte wireless controller frames & printing hex bitmasks live.",
+        desc="Listens for 3.0 seconds on Channel 58 (2458 MHz), capturing raw 32-byte frames (from any 2.4 GHz source, not necessarily the controller) & printing them as hex live.",
         filename="sniffer_live.py",
         timeout=12.0,
     ),
     Preset(
         key="promiscuous",
-        title="🕵️ Universal Promiscuous Preamble Sniffer (FHSS Hopping)",
-        desc="Disables CRC, sets 3-byte 0x55 0x55 0x55 preamble matching, & hops across channels [10, 25, 38, 48, 58, 64, 76] to intercept FHSS controllers.",
+        title="🕵️ Universal Promiscuous Preamble Sniffer (Channel Hopping)",
+        desc="Disables CRC, sets 3-byte 0x55 0x55 0x55 preamble matching, & hops across channels [10, 25, 38, 48, 58, 64, 76], capturing raw frames from any 2.4 GHz source.",
         filename="promiscuous.py",
         timeout=15.0,
     ),

@@ -139,7 +139,7 @@ def run_live_rf_exercise():
     print("🏆 LIVE EXERCISE RESULTS SUMMARY")
     print("======================================================================")
     if captured_frames:
-        print("SUCCESS! Captured %d wireless gamepad frames over the air!" % len(captured_frames))
+        print("Captured %d raw frames over the air (source not verified: compare with the gamepad off)" % len(captured_frames))
         for item in captured_frames:
             print(" -> Config: %s | Channel: %d | Hex: %s" % item)
     else:

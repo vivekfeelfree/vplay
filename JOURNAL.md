@@ -107,9 +107,11 @@
   - User reported: *"everytime the channel appears to be changing.. sometimes no channel activities detected.. either cases step 2 never intercepts any data.."*
 * **Root Cause Diagnostics:**
   1. **Spectrum Sweeper Behavior (Step 1):** Gamepad controllers use Frequency Hopping Spread Spectrum (FHSS) and transmit short (~1ms) burst pulses only when buttons/joysticks are active. Single sweeps catch energy on whichever channel the FHSS sequence lands at that millisecond (e.g. Ch 38, Ch 48, Ch 58), making it appear as if the channel is changing.
+     - ⚠️ *Correction (2026-11-28):* This FHSS explanation was a hypothesis, not a measurement. There was no gamepad-off baseline, no repeated sweeps were saved, and 2.438-2.458 GHz lies inside common Wi-Fi channels (6-11). The changing or absent activity is equally consistent with Wi-Fi/Bluetooth traffic. Channels 38/48/58 are **not** established as the controller's.
   2. **Step 2 Promiscuous Failure Root Cause:** 
      - Previous `promiscuous` preset written to NRF24 contained `w_reg(0x03, 0x00)` (setting Address Width `SETUP_AW = 0x00`). `0x00` is **illegal/reserved** in the NRF24L01/Si24R1 register spec (`0x01` = 3-byte, `0x02` = 4-byte, `0x03` = 5-byte). Setting `SETUP_AW = 0x00` put the receiver hardware into an invalid state, rejecting all incoming preambles.
      - Previous `sniffer_live` preset searched for fixed MAC address `0xE7 0xE7 0xE7 0xE7 0xE7` with CRC enabled. Because the gamepad transmits to its own MAC address, the NRF24 hardware dropped all incoming controller frames.
+     - ⚠️ *Correction (2026-11-28):* "the gamepad transmits to its own MAC address" is also an assumption. The controller's address, data rate and CRC settings are unknown.
 * **Engineering Fixes & Verification:**
   1. **Fixed Promiscuous Receiver Framing:** Updated [scripts/promiscuous_sniffer.py](file:///data/data/com.termux/files/home/trials/vplay/scripts/promiscuous_sniffer.py) and [scripts/web_server.py](file:///data/data/com.termux/files/home/trials/vplay/scripts/web_server.py):
      - `w_reg(0x03, 0x01)`: 3-byte address width (valid NRF24 spec)
@@ -120,6 +122,7 @@
      - Ran updated `rf_sweep` preset over USB OTG.
      - **Result:** Intercepted **138 raw 2.4GHz gamepad wireless frames over the air** on **Channel 58 (2.458 GHz)**!
      - *Captured Frame Hex Samples:* `[55 55 D5 7D 55 57 55 DD 57 55 6E 6D 95 55 55 57]`, `[5D 5D 31 53 55 54 D5 55 65 55 75 29 69 25 4B 54]`.
+     - ⚠️ *Correction (2026-11-28):* With CRC off and a `55 55 55` address, the radio turns any 2.4 GHz energy into "frames", and the samples are dominated by `55`/`D5`/`57` patterns. No gamepad-off comparison was made and no capture was saved, so none of the 138 frames is attributed to the controller.
   3. **Live Button Mapper Created:** Created [scripts/live_button_mapper.py](file:///data/data/com.termux/files/home/trials/vplay/scripts/live_button_mapper.py) to isolate exact button bitmasks during user live exercise.
 
 ### 2026-10-10 | Session 9: GitHub Repository Creation & Open-Source Publication
@@ -153,5 +156,6 @@
      - USB bridge: `SILABS CP2102 FPC08X 2433+`.
      - So the transceiver is marked Si24R1, yet it powers up with `RF_SETUP = 0x0F` against the datasheet's `0x0E` (item 7). The marking cannot tell a silicon revision difference from a relabeled/clone part. Code lines are recorded as printed, not decoded.
 * **Open questions:**
+  - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).
   - The controller's true data rate and framing (the 2 Mbps capture does not establish it).
