@@ -16,6 +16,7 @@ Subcommands
 * ``vplay survey run``         controlled RF survey: baseline vs device-on, interleaved rounds
 * ``vplay survey analyze F``   re-analyze a saved survey file
 * ``vplay survey quick``       one carrier-detect sweep of channels 0-125
+* ``vplay survey dwell``       time-stamped detections on one or a few channels (burst timing)
 """
 
 from __future__ import annotations
@@ -103,6 +104,12 @@ def _build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--rounds", type=int, default=3, help="Rounds of A,B,C (default 3)")
             sp.add_argument("--out", default="captures", help="Directory for the session file")
             sp.add_argument("--note", default="", help="Free-text note stored in the file")
+    p_dw = survey_sub.add_parser("dwell", help="Time-stamped detections on one or a few channels")
+    p_dw.add_argument("--channels", type=int, nargs="+", default=[14], help="Channels, visited round-robin")
+    p_dw.add_argument("--seconds", type=float, default=10.0, help="Listening time")
+    p_dw.add_argument("--listen-us", type=int, default=170, help="RX time per sample, >= 170 us")
+    p_dw.add_argument("--rate", choices=["2M", "1M", "250K"], default="2M")
+    p_dw.add_argument("--save", help="Write the raw result (all hits) to this JSON file")
     p_an = survey_sub.add_parser("analyze", help="Analyze a saved survey session file")
     p_an.add_argument("file", help="captures/survey-*.json")
 
@@ -418,8 +425,22 @@ def cmd_survey(cfg: Config, args: argparse.Namespace) -> int:
         data = json.loads(Path(args.file).read_text(encoding="utf-8"))
         print(survey.report(data))
         return 0
+    if action == "dwell":
+        try:
+            with DeviceSession(cfg) as dev:
+                res = survey.dwell(dev, cfg.pins, args.channels, args.seconds, args.listen_us, args.rate)
+        except (TransportError, survey.SurveyError) as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
+        print(survey.report_dwell(res))
+        print("Note: without a batteries-out baseline this does not say what is transmitting.")
+        if args.save:
+            Path(args.save).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.save).write_text(json.dumps(res), encoding="utf-8")
+            print(f"Saved {args.save}")
+        return 0
     if action not in ("run", "quick"):
-        print("Usage: vplay survey {run,quick,analyze} (see --help)", file=sys.stderr)
+        print("Usage: vplay survey {run,quick,dwell,analyze} (see --help)", file=sys.stderr)
         return 2
     try:
         with DeviceSession(cfg) as dev:

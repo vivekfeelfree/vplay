@@ -220,3 +220,100 @@ def report(data: dict[str, Any], baseline: str = "A") -> str:
                          f"{baseline} {r.baseline_rate:.4f}  z={r.z:>6}  p={r.p:.1e}  "
                          f"every-round-higher={r.every_round_higher}")
     return "\n".join(lines)
+
+
+# ===================================================================== dwell timing
+
+DWELL_PREFIX, DWELL_HITS_PREFIX = "@DWELL ", "@DWH "
+
+
+def dwell(dev: DeviceSession, pins: Pins, channels: list[int], seconds: float = 10.0,
+          listen_us: int = 170, rate: str = "2M", max_hits: int = 8000) -> dict[str, Any]:
+    """Time-stamped carrier detections on ``channels`` (visited round-robin)."""
+    if rate not in RATES:
+        raise SurveyError(f"rate must be one of {sorted(RATES)}")
+    if listen_us < MIN_LISTEN_US:
+        raise SurveyError(f"listen_us must be >= {MIN_LISTEN_US}")
+    if not channels or any(not 0 <= c <= 125 for c in channels):
+        raise SurveyError("channels must be 0-125")
+    args = {"channels": list(channels), "seconds": seconds, "listen_us": listen_us,
+            "rf_setup": RATES[rate], "max_hits": max_hits}
+    code = f"DWELL = {args!r}\n" + get_preset("rf_dwell").render(pins)
+    res = dev.exec(code, timeout=seconds + 30)
+    if not res.ok:
+        raise SurveyError(res.stderr.strip() or "dwell timed out")
+    hits: list[list[int]] = []
+    meta = None
+    for line in res.stdout.splitlines():
+        if line.startswith(DWELL_HITS_PREFIX):
+            hits.extend(json.loads(line[len(DWELL_HITS_PREFIX):]))
+        elif line.startswith(DWELL_PREFIX):
+            meta = json.loads(line[len(DWELL_PREFIX):])
+    if meta is None:
+        raise SurveyError(f"no dwell result in output: {res.stdout[-200:]!r}")
+    if len(hits) != meta["hits"]:
+        raise SurveyError(f"received {len(hits)} of {meta['hits']} hits (output truncated?)")
+    meta["hits"] = hits
+    meta["rate"] = rate
+    return meta
+
+
+def analyze_dwell(res: dict[str, Any]) -> dict[str, Any]:
+    """Per channel: detection rate, bursts (consecutive detected visits) and their timing.
+
+    Time resolution is one visit of that channel: ``period_us * len(channels)``. A burst
+    shorter than that is seen as length 1 or missed entirely, so durations are upper-
+    bounded by resolution and counts are lower bounds.
+    """
+    channels = res["channels"]
+    n = len(channels)
+    period = res["elapsed_us"] / max(1, res["samples"])  # one sample, any channel
+    visit = period * n  # time between visits of the same channel
+    visits = res["samples"] // n
+    out: dict[str, Any] = {"sample_period_us": round(period, 1), "visit_period_us": round(visit, 1),
+                           "seconds": round(res["elapsed_us"] / 1e6, 2), "overflow": res["overflow"],
+                           "channels": {}}
+    for ci, ch in enumerate(channels):
+        idx = sorted(s // n for s, c in res["hits"] if c == ci)  # visit numbers with a detection
+        bursts: list[tuple[int, int]] = []  # (start visit, length in visits)
+        for v in idx:
+            if bursts and v == bursts[-1][0] + bursts[-1][1]:
+                bursts[-1] = (bursts[-1][0], bursts[-1][1] + 1)
+            else:
+                bursts.append((v, 1))
+        starts_ms = [b[0] * visit / 1000 for b in bursts]
+        gaps = sorted(round(b - a, 2) for a, b in zip(starts_ms, starts_ms[1:]))
+        lengths = sorted(b[1] for b in bursts)
+
+        def pct(xs, q):
+            return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
+
+        hist: dict[int, int] = {}
+        for g in gaps:
+            hist[int(g)] = hist.get(int(g), 0) + 1  # 1 ms bins
+        out["channels"][ch] = {
+            "detections": len(idx),
+            "rate": round(len(idx) / max(1, visits), 4),
+            "bursts": len(bursts),
+            "bursts_per_s": round(len(bursts) / max(1e-9, res["elapsed_us"] / 1e6), 2),
+            "burst_len_visits": {"median": pct(lengths, 0.5), "max": lengths[-1] if lengths else None},
+            "burst_len_us_max_bound": round(pct(lengths, 0.5) * visit) if lengths else None,
+            "gap_ms": {"p10": pct(gaps, 0.1), "median": pct(gaps, 0.5), "p90": pct(gaps, 0.9)},
+            "gap_hist_top_ms": sorted(hist.items(), key=lambda kv: -kv[1])[:5],
+        }
+    return out
+
+
+def report_dwell(res: dict[str, Any], label: str = "") -> str:
+    a = analyze_dwell(res)
+    lines = [f"{label}dwell {a['seconds']} s, sample {a['sample_period_us']} us, "
+             f"each channel revisited every {a['visit_period_us']} us"
+             + ("  (HIT BUFFER OVERFLOWED)" if a["overflow"] else "")]
+    for ch, c in a["channels"].items():
+        lines.append(
+            f"  ch {ch:>3}: {c['detections']} detections (rate {c['rate']}), {c['bursts']} bursts "
+            f"({c['bursts_per_s']}/s), burst length median {c['burst_len_visits']['median']} visits "
+            f"(<= ~{c['burst_len_us_max_bound']} us), gap between bursts ms p10/median/p90 "
+            f"{c['gap_ms']['p10']}/{c['gap_ms']['median']}/{c['gap_ms']['p90']}, "
+            f"most common gaps (ms:count) {c['gap_hist_top_ms']}")
+    return "\n".join(lines)

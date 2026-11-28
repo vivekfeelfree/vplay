@@ -93,7 +93,7 @@ def test_config_loading(tmp_path: Path):
 
 
 def test_all_payloads_are_valid_python():
-    assert len(PRESET_LIST) == 19
+    assert len(PRESET_LIST) == 20
     custom_pins = Pins(sck=18, mosi=23, miso=19, csn=5, ce=4, led=2)
     for preset in PRESET_LIST:
         assert preset.path.is_file(), f"Missing payload file for {preset.key}"

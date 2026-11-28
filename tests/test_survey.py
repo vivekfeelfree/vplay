@@ -186,3 +186,90 @@ def test_payload_takes_a_known_setup_even_after_a_sniffer_run():
     assert radio.flushes >= 2  # emptied before and after
     for a, v in sniffer.items():
         assert radio.regs[a] == v
+
+
+class PatternRadio(LatchRadio):
+    """Busy on a channel according to a pattern over that channel's visit number."""
+
+    def __init__(self, pattern):  # pattern(channel, sample_index) -> bool
+        super().__init__(set())
+        self.pattern = pattern
+        self.samples = 0
+
+    def set_ce(self, v):
+        if self.ce and not v:
+            self.regs[0x09] = int(bool(self.pattern(self.regs[0x05], self.samples)))
+            self.samples += 1
+        self.ce = v
+
+
+def run_dwell(radio, args, pins=None):
+    pins = pins or Pins()
+    clock = {"us": 0}
+
+    class Pin:
+        OUT = 1
+
+        def __init__(self, n, mode=None, value=0):
+            self.n = n
+            if n == pins.ce:
+                radio.set_ce(value)
+
+        def __call__(self, v):
+            if self.n == pins.ce:
+                radio.set_ce(v)
+
+    class SPI:
+        def __init__(self, *a, **k):
+            pass
+
+        def write(self, b):
+            radio.transfer(bytes(b))
+
+        def write_readinto(self, tx, rx):
+            rx[:] = radio.transfer(bytes(tx))
+
+    def sleep_us(us):
+        clock["us"] += us + 300  # listen time + loop overhead
+
+    fake_time = types.SimpleNamespace(sleep_us=sleep_us, sleep_ms=lambda ms: None,
+                                      ticks_us=lambda: clock["us"], ticks_ms=lambda: clock["us"] // 1000,
+                                      ticks_diff=lambda a, b: a - b)
+    mods = {"machine": types.SimpleNamespace(Pin=Pin, SPI=SPI), "time": fake_time, "json": json,
+            "gc": types.SimpleNamespace(collect=lambda: None), "array": __import__("array")}
+    real_import = builtins.__import__
+    out: list[str] = []
+    env = {"__builtins__": {**vars(builtins), "print": out.append,
+                            "__import__": lambda name, *a, **k: mods.get(name) or real_import(name, *a, **k)}}
+    exec(compile(f"DWELL = {args!r}\n" + get_preset("rf_dwell").render(pins), "rf_dwell.py", "exec"), env)
+    hits = [h for line in out if line.startswith(survey.DWELL_HITS_PREFIX)
+            for h in json.loads(line[len(survey.DWELL_HITS_PREFIX):])]
+    meta = json.loads(next(o for o in out if o.startswith(survey.DWELL_PREFIX))[len(survey.DWELL_PREFIX):])
+    assert len(hits) == meta["hits"]
+    meta["hits"] = hits
+    return meta
+
+
+def test_dwell_recovers_burst_timing_and_restores_radio():
+    # Channel 14 is on for 2 consecutive visits out of every 20; channel 37 never.
+    radio = PatternRadio(lambda ch, i: ch == 14 and (i // 2) % 20 < 2)
+    before = dict(radio.regs)
+    res = run_dwell(radio, {"channels": [14, 37], "seconds": 0.5, "listen_us": 200,
+                            "rf_setup": 0x0F, "max_hits": 8000})
+    a = survey.analyze_dwell(res)
+    assert a["sample_period_us"] == 500.0 and a["visit_period_us"] == 1000.0
+    c14, c37 = a["channels"][14], a["channels"][37]
+    assert c37["detections"] == 0
+    assert c14["burst_len_visits"]["median"] == 2
+    assert c14["gap_ms"]["median"] == 20.0  # one burst every 20 visits of 1 ms
+    assert 0.09 <= c14["rate"] <= 0.11
+    restored = (0x00, 0x01, 0x02, 0x03, 0x05, 0x06, 0x11, 0x0A)  # what the payload saves
+    assert {k: radio.regs[k] for k in restored} == {k: before[k] for k in restored}
+    assert radio.ce == 0
+    assert "ch  14" in survey.report_dwell(res)
+
+
+def test_dwell_flags_hit_buffer_overflow():
+    res = run_dwell(PatternRadio(lambda ch, i: True), {"channels": [14], "seconds": 0.05, "listen_us": 200,
+                                                       "rf_setup": 0x0F, "max_hits": 10})
+    assert res["overflow"] is True and len(res["hits"]) == 10

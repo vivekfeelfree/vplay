@@ -201,6 +201,15 @@
        - These are narrower groups inside item 13's bands. One frequency per group plus 1-2 channels of adjacent-channel triggering would fit, but that is not proven, and why item 13's bands were about 10 channels wide is unexplained.
        - 250K: **0 detections in every run, including steps where 2M saw the controller.** 250K carrier detection is unusable for this on this module (18 of 18 sweeps empty across both sessions).
      - Not established: exact transmit frequencies, data rate, hopping pattern, packet format.
+  15. **Timing session at the measured 30 cm (`captures/dwell-20261128-30cm.json`):**
+     - Protocol: 3 interleaved rounds A (batteries out) / B (on, idle). Each step listened 20 s on channel 14 alone (one sample per ~324 us) and 20 s rotating 14/37/58 (each channel every ~0.96 ms). Round 3 added 60-pass full sweeps before and after.
+     - New tool: `rf_dwell` preset + `vplay survey dwell`. A MemoryError in round 2 (hit buffer built from a temporary list on a fragmented heap) was fixed by allocating from `range()`; the sampling loop was unchanged, and round 2 A was re-run.
+     - **Baselines (A, 3/3):** 0 detections on channels 14 and 37. Channel 58 shows bursts every ~102 ms, matching the default Wi-Fi beacon interval of 100 TU = 102.4 ms. That strongly suggests an access point's beacons (inferred from timing).
+     - **Rounds 1 and 3 (B), channel 14 alone:** events (detections < 2 ms apart grouped) mostly 13.5-17 ms apart, median 15.2 ms; each event 1-3 samples (< ~1 ms).
+     - **Rounds 1 and 3 (B), rotation:** consistent next-event lags 14->37 ~4 ms, 37->58 ~4 ms, 58->14 ~4-6 ms, 14->58 ~9-10 ms, 37->14 ~10 ms. So the controller **hops 14 -> 37 -> 58 -> 14 with a ~13-15 ms cycle**. Per-channel gaps in rotation fall on multiples of ~15.6 ms (14.5, 31.5, 47, 62.5 ms) because many short transmissions are missed at ~1 ms revisits.
+     - **Round 3 sweeps:** at t+0 the three groups 10-13 / 36-38 / 56-58 were active; at t+56 s only background. Activity was steady through ~46 s. **The controller goes quiet ~50 s after power-on.** The user reports the blue LED blinks for "mostly a minute" after battery insertion, roughly consistent.
+     - **Round 2 (B) anomaly:** activity only on 58 (same ~15.6 ms multiples); 14 and 37 nearly silent. A different channel set after that power-up? Unexplained, because there was no sweep before its listen.
+     - Not established: exact frequencies within each group, data rate, packet contents, hop trigger.
 * **Open questions:**
   - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).

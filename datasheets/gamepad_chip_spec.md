@@ -16,7 +16,9 @@ This document contains the reverse-engineered hardware architecture and componen
 | **The unpaired, idle controller transmits**, with carrier activity in three bands, about channels 7-16, 32-41 and 53-56 (2.407-2.416, 2.432-2.441, 2.453-2.456 GHz) | **Observed** in a controlled survey (JOURNAL.md Session 10 item 13; `captures/survey-20261128-together.json`). Zero or near-zero in all 3 battery-out baselines and higher in all 3 powered rounds. Holding or tapping a button made no visible difference |
 | Narrower: activity concentrates in **channels 11-14, 36-38 and 56-58** (strongest 14, 37, 58) | **Observed** at a measured 30 cm with lower Wi-Fi load (JOURNAL.md Session 10 item 14; `captures/survey-20261128-30cm-2M.json`, 2 rounds) |
 | Not detectable at 2 m with this receiver (below the -60 dBm detector threshold) | **Observed** (3 rounds, measured 2 m; `captures/survey-20261128-measured2m-2M.json`) |
-| One frequency per group, with neighbors lit by a strong signal; hopping pattern; data rate | Not established. 250K carrier detection found nothing even when 2M did, so it cannot narrow this down on this module |
+| **Hops 14 -> 37 -> 58 -> 14, about 4-6 ms per step, ~13-15 ms cycle; each transmission < ~1 ms** | **Observed** in 2 of 3 powered rounds (JOURNAL.md Session 10 item 15; `captures/dwell-20261128-30cm.json`). In the third powered round only 58 was active (unexplained) |
+| **Stops transmitting ~50 s after power-on** (unpaired) | **Observed** (active at ~46 s, silent at ~56 s, round 3); the blue LED blinks for about a minute per the user |
+| One frequency per group, with neighbors lit by a strong signal; data rate; packet contents | Not established. 250K carrier detection found nothing even when 2M did, so it cannot narrow this down on this module |
 
 ---
 

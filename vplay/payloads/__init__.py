@@ -176,6 +176,14 @@ PRESET_LIST: tuple[Preset, ...] = (
         filename="rf_survey.py",
         timeout=60.0,
     ),
+    Preset(
+        key="rf_dwell",
+        title="⏱️ RF Dwell Timing (one channel)",
+        desc="Listens on channel 14 for 10 s with CE-low latch reads and reports time-stamped carrier "
+             "detections. Use `vplay survey dwell` for analysis and other channels.",
+        filename="rf_dwell.py",
+        timeout=40.0,
+    ),
 )
 
 PRESETS: dict[str, Preset] = {p.key: p for p in PRESET_LIST}

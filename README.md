@@ -14,7 +14,7 @@ Modern retro game sticks (Game Stick 4K, Game Stick Lite, etc.) communicate over
   * **Android / Termux:** Uses the `usb` transport (`Cp210xUsbTransport`), speaking the raw CP210x vendor protocol over PyUSB/libusb without requiring root or kernel `/dev/ttyUSB*` drivers.
 * **Embedded Transceiver Controller:** ESP32-D0WD-V3 (Dual-Core 240 MHz) running MicroPython v1.22.2 Raw REPL.
 * **RF Airlink Radio:** nRF24L01+ / Si24R1 transceiver with Power Amplifier (PA) + Low-Noise Amplifier (LNA) antenna.
-* **Interactive Web UI & CLI:** Real-time Web Control Center (`http://127.0.0.1:8080`) and unified `vplay` CLI with 19 built-in hardware & RF presets, live MicroPython code injection, and interactive REPL.
+* **Interactive Web UI & CLI:** Real-time Web Control Center (`http://127.0.0.1:8080`) and unified `vplay` CLI with 20 built-in hardware & RF presets, live MicroPython code injection, and interactive REPL.
 
 ---
 
@@ -55,7 +55,7 @@ vplay/
 │   ├── device.py               # Thread-safe, auto-reconnecting device session
 │   ├── flasher.py              # Cross-platform esptool firmware flasher
 │   ├── terminal.py             # Cross-platform interactive REPL terminal
-│   ├── payloads/               # 19 standalone MicroPython device payloads (.py)
+│   ├── payloads/               # 20 standalone MicroPython device payloads (.py)
 │   ├── agent/                  # Resident telemetry agent: host session + device/vplay_agent.py
 │   ├── decode.py               # nRF24/Si24R1 register map, GPIO/IO_MUX & board decoders
 │   ├── survey.py               # Controlled RF carrier survey (baseline vs device) & analysis
@@ -131,7 +131,7 @@ vplay/
 | Command | Description |
 | :--- | :--- |
 | `vplay doctor` | Check host OS, Windows PnP driver state, serial ports, and live ESP32 REPL link |
-| `vplay presets` | List all 19 built-in MicroPython hardware & RF analysis presets |
+| `vplay presets` | List all 20 built-in MicroPython hardware & RF analysis presets |
 | `vplay run <preset>` | Execute a preset on the ESP32 (`blink`, `specs`, `spi_scan`, `rf_sweep`, `promiscuous`, `isolator`, `button_mapper`, `live_exercise`, ...) |
 | `vplay exec "<code>"` | Execute an inline MicroPython snippet or `-f script.py` on the ESP32 |
 | `vplay repl` | Open an interactive MicroPython REPL terminal |
@@ -144,6 +144,7 @@ vplay/
 | `vplay survey run` | Controlled RF survey: alternates baseline (all controllers off) / idle / button-held over several rounds, saves raw counts to `captures/`, and attributes a channel only if it beats the baseline in every round and passes a Bonferroni-corrected test |
 | `vplay survey analyze <file>` | Re-analyze a saved survey session |
 | `vplay survey quick` | One carrier-detect sweep of channels 0-125 (no baseline, so it does not identify the source) |
+| `vplay survey dwell --channels 14 [37 58]` | Time-stamped carrier detections on one or a few channels: burst count, burst length and gaps between bursts (about 324 us per sample on the lab board) |
 
 ---
 
@@ -162,6 +163,7 @@ vplay/
    * `vplay survey`, 3 interleaved rounds, one controller about 30 cm away, game stick off. With batteries in (idle, button held, or tapped) carrier activity appeared in three bands, about **channels 7-16, 32-41 and 53-56**. It was absent in all three battery-out baselines and present in all three powered rounds.
    * The activity around channels 54-69 (including Session 8's "channel 58") appears in every baseline, so it is ambient (most likely Wi-Fi), not the controller.
    * Follow-up at a measured 30 cm with lighter Wi-Fi load narrowed this to **channels 11-14, 36-38 and 56-58**. At a measured 2 m nothing was detectable, and the 250K receive setting never detected anything, even when 2M did.
+   * Timing (`vplay survey dwell`, 3 rounds): the controller **hops 14 -> 37 -> 58 -> 14 every ~13-15 ms** (about 4-6 ms per step, transmissions under ~1 ms) and **goes quiet ~50 s after power-on**. The ~102 ms bursts on channel 58 with batteries out match the Wi-Fi beacon interval.
    * Not yet known: whether each group is one transmit frequency (wider at close range) (a strong nearby signal can trigger neighboring channels), and its data rate, address and packet format. Details and raw data: JOURNAL.md Session 10 item 13 and `captures/survey-20261128-together.json`.
 
 Register and pin facts used by `vplay agent` / `vplay/decode.py` are cross-checked against the sources listed in [datasheets/README.md](./datasheets/README.md#-references-used-by-the-decoder) and against the lab board itself.
