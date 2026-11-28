@@ -147,6 +147,11 @@
      - The datasheet warns that addresses whose top byte is `0x00/0xFF/0x55/0xAA/0xA5/0x5A` "may lead to receiving failure", which applies to the `55 55 55` sniffing trick.
   6. **Strapping pins (ESP32 datasheet v5.3 §3):** MISO on GPIO12 is MTDI. High at reset selects a 1.8 V VDD_SDIO, which a 3.3 V-flash DevKit cannot boot from. CSN on GPIO15 is MTDO (boot log/SDIO timing). Both are now flagged by the agent.
   7. **RF_SETUP power-on value (resolved):** The first idea was that `0x0F` was left over from a preset. A cold read after unplugging showed `0x0F` again, with uptime 35 s, a stock `boot.py` and no `main.py`. That did not prove the radio lost power, so a marker test followed: write `RF_SETUP = 0x0E` and `RF_CH = 42` (`0x2A`), unplug for about 5 s, replug. The result was `RF_CH = 0x02` (radio did lose power) and `RF_SETUP = 0x0F`. **This module powers up at `0x0F` (2 Mbps, +7 dBm), not the datasheet's `0x0E`.** It may be a clone or a different silicon revision.
+  8. **Chip markings (read by eye, faint, may contain misreads):**
+     - Radio module: transceiver `SI24R1 W37AIJ`; PA/LNA `AT2401C G80183A`; crystal `16.000`; `V-2`.
+     - ESP32 module shield: `ESP-32 WIFI`, FC and CE marks, `WIFI+BT SoC Inside ISM2.4G 802.11/b/g/n`. The SoC was identified as ESP32-D0WD-V3 in Session 3.
+     - USB bridge: `SILABS CP2102 FPC08X 2433+`.
+     - So the transceiver is marked Si24R1, yet it powers up with `RF_SETUP = 0x0F` against the datasheet's `0x0E` (item 7). The marking cannot tell a silicon revision difference from a relabeled/clone part. Code lines are recorded as printed, not decoded.
 * **Open questions:**
-  - Physical marking of the transceiver and PA/LNA chips (registers cannot tell Si24R1 from nRF24L01+).
+  - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).
   - The controller's true data rate and framing (the 2 Mbps capture does not establish it).

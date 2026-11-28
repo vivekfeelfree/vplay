@@ -20,11 +20,16 @@ This directory contains the official technical documentation, PDF datasheets, si
 ### 3. 📡 nRF24L01+ / SI24R1 2.4GHz RF Transceiver Specification
 * **Local File:** [nRF24L01P_datasheet.pdf](./nRF24L01P_datasheet.pdf)
 * **Si24R1 datasheet (not bundled):** Rev 1.2, 2024-04-03, [LCSC copy (PDF)](https://atta.szlcsc.com/upload/public/pdf/source/20241209/C97540B19D75CBD057FDD7AAE1D2680D.pdf). It is register-compatible with the nRF24L01+ but differs in the RF_PWR table (3 bits, -12 to +7 dBm), in register 0x09 ("RSSI", -60 dBm threshold instead of RPD at -64 dBm) and in `PLL_LOCK` being reserved.
-* **Component:** nRF24L01+-compatible module with PA/LNA, sold as Si24R1. The chip marking and the PA/LNA part (often an AT2401C on such modules) have not been confirmed in this lab; registers alone cannot tell the two transceivers apart. One measured deviation: this module powers up with `RF_SETUP = 0x0F`, while both the Si24R1 and nRF24L01+ datasheets specify `0x0E` (power-cycle marker test, JOURNAL.md Session 10).
+* **Component:** nRF24L01+-compatible module with PA/LNA. Chip markings as read by eye on 2026-11-28 (faint, may contain misreads):
+  * Transceiver: `SI24R1` / `W37AIJ`
+  * PA/LNA: `AT2401C` / `G80183A`
+  * Crystal: `16.000`
+  * Also on the module: `V-2`
+* **Caveat:** the marking says Si24R1, but registers cannot tell it from an nRF24L01+, and one measured deviation remains unexplained: this module powers up with `RF_SETUP = 0x0F`, while both the Si24R1 and nRF24L01+ datasheets specify `0x0E` (power-cycle marker test, JOURNAL.md Session 10). The marking alone cannot say whether that is a silicon revision difference or a relabeled/clone part.
 
 ### 4. 🎮 Gamepad Controller Chip Specification (`2.4-NEW-XB-1` PCB)
 * **Local File:** [gamepad_chip_spec.md](./gamepad_chip_spec.md)
-* **Industry Equivalent SoCs:** **BK2461** (Beken FLIP51 8051 + 2.4G RF) / **XN297L** (Panchip 2.4G Transceiver) / **HS6200**
+* **Candidate Equivalent SoCs (hypothesis, not identified):** **BK2461** (Beken FLIP51 8051 + 2.4G RF) / **XN297L** (Panchip 2.4G Transceiver) / **HS6200**
 
 ---
 
