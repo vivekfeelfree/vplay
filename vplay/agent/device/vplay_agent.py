@@ -19,7 +19,7 @@ import select
 import sys
 import time
 
-VERSION = "1"
+VERSION = "2"  # 2: scan_start / scan_stop for the live RF portal
 PREFIX = "@V "
 
 GPIO_BASE = 0x3FF44000
@@ -93,6 +93,110 @@ class Radio:
         return {"st": status, "ce": self.ce.value(), "r": regs}
 
 
+SCAN_SAVE = (0x00, 0x01, 0x02, 0x03, 0x05, 0x06, 0x11)
+
+
+class Scanner:
+    """Continuous carrier-detect scanning for the live RF portal.
+
+    Same rules as the rf_survey / rf_dwell presets, all measured on the lab Si24R1:
+    register 0x09 only updates when CE drops (so every sample ends with CE low before
+    the read), and in the CRC-off 55 55 55 sniffer setup it never reads 1 (so the
+    scanner sets CRC on, the default 5-byte address and an empty RX FIFO).
+
+    sweep: one pass over `channels` per frame; frame = bitmask of channels with a hit.
+    dwell: round-robin over `channels` for `frame_ms`; frame = (sample index, channel
+           index) of every hit plus the sample count, so the host can rebuild timing.
+    """
+
+    def __init__(self, radio, mode, channels, listen_us, rf_setup, frame_ms):
+        if mode not in ("sweep", "dwell"):
+            raise ValueError("mode must be sweep or dwell")
+        if listen_us < 170:
+            raise ValueError("listen_us must be >= 170 (RX settling + detector delay)")
+        if not channels or len(channels) > 126:
+            raise ValueError("1-126 channels")
+        for c in channels:
+            if not 0 <= c <= 125:
+                raise ValueError("channels must be 0-125")
+        self.r = radio
+        self.mode = mode
+        self.channels = list(channels)
+        self.listen_us = int(listen_us)
+        self.frame_ms = int(frame_ms)
+        self.frames = 0
+        self.saved = {a: radio.read(a)[1][0] for a in SCAN_SAVE}
+        self.saved_addr = radio.read(0x0A, 5)[1]
+        self.set_ch = [bytes([0x25, c]) for c in self.channels]  # W_REGISTER | RF_CH
+        self.rx = bytearray(2)
+        r = radio
+        r.ce(0)
+        r.write(0x00, b"\x0b")  # PWR_UP | PRIM_RX | EN_CRC
+        r.write(0x01, b"\x00")
+        r.write(0x02, b"\x01")
+        r.write(0x03, b"\x03")
+        r.write(0x0A, b"\xe7\xe7\xe7\xe7\xe7")
+        r.write(0x11, b"\x20")
+        r.xfer(b"\xe2")  # FLUSH_RX
+        r.write(0x07, b"\x70")
+        time.sleep_ms(5)
+        r.write(0x06, bytes([rf_setup & 0x2F]))
+
+    def stop(self):
+        r = self.r
+        r.ce(0)
+        r.write(0x0A, self.saved_addr)
+        for a, v in self.saved.items():
+            r.write(a, bytes([v]))
+        r.xfer(b"\xe2")
+        r.write(0x07, b"\x70")
+
+    def _sample(self, i):
+        r = self.r
+        csn, spi, ce, rx = r.csn, r.spi, r.ce, self.rx
+        csn(0)
+        spi.write(self.set_ch[i])
+        csn(1)
+        ce(1)
+        time.sleep_us(self.listen_us)
+        ce(0)
+        csn(0)
+        spi.write_readinto(b"\x09\xff", rx)
+        csn(1)
+        return rx[1] & 1
+
+    def frame(self):
+        """Scan for one frame and return the message body."""
+        t0 = time.ticks_us()
+        n = len(self.channels)
+        if self.mode == "sweep":
+            bits = 0
+            for i in range(n):
+                if self._sample(i):
+                    bits |= 1 << i
+            body = {"m": "s", "b": "%x" % bits}
+        else:
+            hits = []
+            samples = 0
+            end = self.frame_ms * 1000
+            ci = 0
+            while True:
+                if self._sample(ci):
+                    hits.append([samples, ci])
+                samples += 1
+                ci += 1
+                if ci == n:
+                    ci = 0
+                    if time.ticks_diff(time.ticks_us(), t0) >= end:
+                        break
+            body = {"m": "d", "n": samples, "h": hits}
+        body["t0"] = t0
+        body["dt"] = time.ticks_diff(time.ticks_us(), t0)
+        body["f"] = self.frames
+        self.frames += 1
+        return body
+
+
 class Agent:
     def __init__(self, pins):
         self.pins = pins
@@ -104,6 +208,7 @@ class Agent:
         self.poll.register(sys.stdin, select.POLLIN)
         self.stdin = getattr(sys.stdin, "buffer", sys.stdin)
         self.line = bytearray()
+        self.scanner = None
 
     # --------------------------------------------------------------- output
 
@@ -182,6 +287,8 @@ class Agent:
 
     def handle(self, req):
         c = req.get("c")
+        if self.scanner is not None and c in ("reg_write", "reg_bits", "ce", "flush_rx", "flush_tx"):
+            raise ValueError("radio is busy scanning; send scan_stop first")
         if c == "ping":
             return "pong"
         if c == "snapshot":
@@ -248,6 +355,22 @@ class Agent:
             res = {"pin": pin, "raw": adc.read_u16(), "uv": adc.read_uv()}
             self.send("gpio")
             return res
+        if c == "scan_start":
+            if self.scanner is not None:
+                self.scanner.stop()
+                self.scanner = None
+            mode = req.get("mode", "sweep")
+            channels = req.get("channels") or list(range(126))
+            self.scanner = Scanner(self.radio, mode, channels, int(req.get("listen_us", 170)),
+                                   int(req.get("rf_setup", 0x0F)), int(req.get("frame_ms", 100)))
+            return {"mode": mode, "channels": self.scanner.channels, "listen_us": self.scanner.listen_us,
+                    "frame_ms": self.scanner.frame_ms}
+        if c == "scan_stop":
+            if self.scanner is not None:
+                self.scanner.stop()
+                self.scanner = None
+            self.send("radio")
+            return None
         if c == "freq":
             hz = int(req["hz"])
             if hz not in (80000000, 160000000, 240000000):
@@ -293,9 +416,28 @@ class Agent:
 
     def run(self):
         self.hello()
+        try:
+            self._loop()
+        finally:
+            if self.scanner is not None:  # Ctrl-C / error: leave the radio as we found it
+                self.scanner.stop()
+                self.scanner = None
+
+    def _loop(self):
         while True:
             now = time.ticks_ms()
+            if self.scanner is not None:
+                try:
+                    self.emit("scan", self.scanner.frame())
+                except KeyboardInterrupt:
+                    raise
+                except Exception as e:
+                    self.emit("log", {"msg": "scan failed, stopped: %s" % e})
+                    self.scanner.stop()
+                    self.scanner = None
             for kind in ("board", "gpio", "radio"):
+                if self.scanner is not None and kind != "board":
+                    continue  # register / pin reads would interleave with scanning
                 rate = self.rates[kind]
                 if rate and time.ticks_diff(now, self.due[kind]) >= 0:
                     self.due[kind] = time.ticks_add(now, rate)
@@ -305,7 +447,8 @@ class Agent:
                         raise
                     except Exception as e:
                         self.emit("log", {"msg": "%s read failed: %s" % (kind, e)})
-            self.poll.poll(5)
+            if self.scanner is None:
+                self.poll.poll(5)
             self.pump_input()
 
 

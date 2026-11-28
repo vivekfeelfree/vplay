@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vplay · Gamepad detector</title>
+<style>
+  :root {
+    --bg: #0b0d17; --panel: rgba(22, 27, 44, 0.85); --border: rgba(255, 255, 255, 0.08);
+    --text: #f1f5f9; --muted: #94a3b8; --cyan: #00f2fe; --blue: #4facfe; --green: #10b981;
+    --amber: #f59e0b; --red: #f43f5e; --idle: #475569;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: linear-gradient(135deg, #0b0d17 0%, #151828 55%, #080911 100%);
+         color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; min-height: 100vh; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 16px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  h1 { margin: 0; font-size: 1.2rem; font-weight: 650; }
+  header a { margin-left: auto; color: var(--muted); font-size: 13px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
+  .card h2 { margin: 0 0 12px; font-size: .78rem; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+  button { background: #1b2238; color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+           padding: 9px 16px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+  button.primary { background: linear-gradient(90deg, var(--cyan), var(--blue)); color: #0b0d17; border: 0; }
+  button:disabled { opacity: .45; cursor: default; }
+  .muted { color: var(--muted); font-size: 13px; }
+
+  /* headline */
+  .hero { display: flex; align-items: center; gap: 18px; }
+  .dot { width: 54px; height: 54px; border-radius: 50%; background: var(--idle); flex: none; transition: background .2s, box-shadow .2s; }
+  .hero .big { font-size: 1.9rem; font-weight: 750; letter-spacing: .5px; line-height: 1.1; }
+  .hero .sub { margin-top: 4px; }
+  .s-active .dot { background: var(--green); box-shadow: 0 0 24px var(--green); }
+  .s-active .big { color: var(--green); }
+  .s-weak .dot { background: var(--amber); box-shadow: 0 0 14px var(--amber); }
+  .s-weak .big { color: var(--amber); }
+  .s-quiet .dot { background: #334155; }
+  .s-error .dot { background: var(--red); }
+  .hero .go { margin-left: auto; }
+  .tag { display: inline-block; font: 600 11px var(--mono); padding: 2px 8px; border-radius: 999px; margin-top: 8px; }
+  .tag.cal { background: var(--green); color: #0b0d17; }
+  .tag.nocal { background: var(--amber); color: #0b0d17; }
+  #detail { margin-top: 10px; }
+
+  /* bands */
+  .band { display: grid; grid-template-columns: 76px 190px 1fr 64px; gap: 12px; align-items: center; padding: 7px 0; }
+  .band b { font-size: 15px; }
+  .bar { height: 14px; background: #05060c; border-radius: 7px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--green); border-radius: 7px; transition: width .25s; }
+  .band.wifi .bar i { background: var(--blue); }
+  .band .st { font: 12px var(--mono); color: var(--muted); text-align: right; }
+  .band .st.on { color: var(--green); }
+
+  /* timeline */
+  canvas { display: block; width: 100%; height: 92px; background: #05060c; border-radius: 8px; image-rendering: pixelated; }
+  .tl-axis { display: flex; justify-content: space-between; font: 11px var(--mono); color: var(--muted); margin-top: 4px; }
+  .tl-rows { display: grid; grid-template-columns: 70px 1fr; gap: 8px; }
+  .tl-labels { display: grid; grid-template-rows: repeat(4, 1fr); font: 11px var(--mono); color: var(--muted); height: 92px; align-items: center; }
+
+  /* calibration */
+  .steps { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  progress { width: 220px; height: 10px; accent-color: var(--green); }
+  #err { color: #fecdd3; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Gamepad detector</h1>
+    <a href="/rf/advanced">Advanced view (waterfall, timing) →</a>
+  </header>
+
+  <section class="card s-off" id="heroCard">
+    <div class="hero">
+      <div class="dot"></div>
+      <div>
+        <div class="big" id="big">NOT LISTENING</div>
+        <div class="sub muted" id="sub">Press Start to listen on all 126 channels.</div>
+        <span class="tag hidden" id="caltag"></span>
+      </div>
+      <button class="primary go" id="go">Start</button>
+    </div>
+    <div class="muted" id="detail"></div>
+    <div class="muted" id="rec"></div>
+    <div class="muted" id="err"></div>
+  </section>
+
+  <section class="card">
+    <h2>Gamepad bands · last 2 seconds</h2>
+    <div id="bands"></div>
+    <div class="muted" style="margin-top:8px">Bar = share of sweeps that saw something in the band.
+      Band C shares the air with the local Wi-Fi, so it does not count toward the headline.</div>
+  </section>
+
+  <section class="card">
+    <h2>Last 60 seconds</h2>
+    <div class="tl-rows">
+      <div class="tl-labels"><span>status</span><span>A 11-14</span><span>B 36-38</span><span>C 56-58</span></div>
+      <div><canvas id="tl" width="60" height="4"></canvas>
+        <div class="tl-axis"><span>-60 s</span><span>-30 s</span><span>now</span></div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Calibration <span class="muted" style="text-transform:none;letter-spacing:0" id="calState">· not calibrated</span></h2>
+    <div class="steps" id="calBox">
+      <span id="calText">Calibrating tells the detector what this room sounds like with the gamepad off,
+        so “transmitting” is tested against it instead of guessed.</span>
+      <button id="calBtn">Calibrate</button>
+    </div>
+  </section>
+
+  <div class="muted" id="foot">The detector sees only whether a channel was above about −60 dBm while it listened.
+    In earlier tests the gamepad went quiet about 50 s after its batteries went in, so “quiet” does not
+    by itself mean the batteries are out.</div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const CAL_SWEEPS = 150;           // ~11 s at the measured ~14 sweeps/s
+const BAR_FULL = 0.30;            // 30% of sweeps fills a band bar
+let bands = [], running = false, calStep = 0, recording = null;
+let recent = [];                  // [{t, sweeps, hits[]}] for the 2 s bars
+let secs = [];                    // 60 one-second buckets: {sweeps, hits[], state}
+let cur = null, curSec = 0;
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (!j.success) throw new Error(j.error || "request failed");
+  return j;
+}
+function setErr(msg) { $("err").textContent = msg || ""; }
+
+function drawBands(st) {
+  $("bands").innerHTML = bands.map((b) => `
+    <div class="band ${b.core ? "" : "wifi"}" id="band${b.key}">
+      <b>Band ${b.key}</b><span class="muted">ch ${b.first}-${b.last} · ${2400 + b.first}-${2400 + b.last} MHz</span>
+      <div class="bar"><i></i></div><span class="st">–</span></div>`).join("");
+}
+function updateBars() {
+  const now = performance.now();
+  recent = recent.filter((r) => now - r.t <= 2000);
+  const n = recent.reduce((a, r) => a + r.sweeps, 0);
+  bands.forEach((b, i) => {
+    const h = recent.reduce((a, r) => a + r.hits[i], 0);
+    const share = n ? h / n : 0;
+    const el = $("band" + b.key);
+    if (!el) return;
+    el.querySelector("i").style.width = Math.min(100, share / BAR_FULL * 100) + "%";
+    const st = el.querySelector(".st");
+    st.textContent = n ? (h ? Math.round(share * 100) + "%" : "quiet") : "–";
+    st.classList.toggle("on", h > 0 && b.core);
+  });
+}
+
+const STATE = {
+  listening: ["LISTENING…", "Collecting the first few seconds of sweeps."],
+  active: ["TRANSMITTING", "Activity in the gamepad's bands."],
+  weak: ["WEAK SIGNAL", "A little activity in the gamepad's bands — not enough to be sure."],
+  quiet: ["QUIET", "Nothing in the gamepad's bands A/B in the last 5 seconds."],
+};
+function showPresence(p) {
+  const card = $("heroCard");
+  card.className = "card s-" + (p ? p.state : "off");
+  if (!running) { $("big").textContent = "NOT LISTENING"; $("sub").textContent = "Press Start to listen on all 126 channels."; $("detail").textContent = ""; $("caltag").classList.add("hidden"); return; }
+  if (!p) return;
+  const [big, sub] = STATE[p.state] || [p.state, ""];
+  $("big").textContent = big;
+  $("sub").textContent = sub;
+  $("detail").textContent = p.detail;
+  const tag = $("caltag");
+  tag.classList.remove("hidden");
+  tag.className = "tag " + (p.basis === "compared" ? "cal" : "nocal");
+  tag.textContent = p.basis === "compared" ? "CHECKED AGAINST CALIBRATION" : "NOT CALIBRATED · pattern match only";
+}
+
+function tick(u) {               // accumulate an update into 1 s timeline buckets
+  const s = Math.floor(performance.now() / 1000);
+  if (cur === null || s !== curSec) {
+    if (cur) secs.push(cur);
+    while (secs.length > 59) secs.shift();
+    cur = {sweeps: 0, hits: bands.map(() => 0), state: null}; curSec = s;
+  }
+  if (u) {
+    cur.sweeps += u.bands.sweeps;
+    u.bands.hits.forEach((h, i) => cur.hits[i] += h);
+    if (u.presence) cur.state = u.presence.state;
+  }
+  drawTimeline();
+}
+function drawTimeline() {
+  const c = $("tl"), g = c.getContext("2d");
+  g.clearRect(0, 0, 60, 4);
+  const all = [...secs, cur].filter(Boolean).slice(-60);
+  const x0 = 60 - all.length;
+  const colors = {active: "#10b981", weak: "#f59e0b", quiet: "#1e293b", listening: "#334155"};
+  all.forEach((b, k) => {
+    if (b.state) { g.fillStyle = colors[b.state] || "#1e293b"; g.fillRect(x0 + k, 0, 1, 1); }
+    b.hits.forEach((h, i) => {
+      if (!b.sweeps || !h) return;
+      const a = Math.min(1, 0.25 + (h / b.sweeps) / BAR_FULL);
+      g.fillStyle = bands[i].core ? `rgba(16,185,129,${a})` : `rgba(79,172,254,${a})`;
+      g.fillRect(x0 + k, i + 1, 1, 1);
+    });
+  });
+}
+setInterval(() => { if (running) tick(null); updateBars(); }, 500);
+
+function showCal(b) {
+  if (!b) return;
+  if (b.learning) {
+    $("calState").textContent = "· calibrating";
+    $("calText").innerHTML = `Keep the batteries <b>out</b>. Listening… <progress max="${CAL_SWEEPS}" value="${b.learning_sweeps}"></progress> ${b.learning_sweeps}/${CAL_SWEEPS} sweeps`;
+    $("calBtn").classList.add("hidden");
+    if (b.learning_sweeps >= CAL_SWEEPS && calStep === 1) {
+      calStep = 2;
+      post("/api/rf/baseline", {action: "stop"}).then((j) => showCal(j.status.baseline)).catch((e) => setErr(e.message));
+    }
+    return;
+  }
+  $("calBtn").classList.remove("hidden");
+  if (b.baseline_sweeps) {
+    $("calState").textContent = `· calibrated (${b.baseline_sweeps} sweeps)`;
+    $("calText").innerHTML = calStep === 2
+      ? "<b>Done.</b> Put the batteries back in — the headline is now tested against this calibration."
+      : "Calibrated for this run. Recalibrate if you move the board or the Wi-Fi load changes.";
+    $("calBtn").textContent = "Recalibrate";
+  } else {
+    $("calState").textContent = "· not calibrated";
+    $("calBtn").textContent = calStep === -1 ? "Batteries are out — start" : "Calibrate";
+    $("calText").innerHTML = calStep === -1
+      ? "<b>Step 1:</b> take the batteries out of the gamepad, then press the button. It listens for about 11 seconds."
+      : "Calibrating tells the detector what this room sounds like with the gamepad off, so “transmitting” is tested against it instead of guessed.";
+  }
+}
+$("calBtn").onclick = async () => {
+  setErr("");
+  if (!running) { setErr("Press Start first."); return; }
+  if (calStep !== -1) { calStep = -1; await post("/api/rf/baseline", {action: "clear"}).catch(() => {}); showCal({baseline_sweeps: 0}); return; }
+  try { calStep = 1; const j = await post("/api/rf/baseline", {action: "start"}); showCal(j.status.baseline); }
+  catch (e) { setErr(e.message); calStep = 0; }
+};
+
+function setRunning(on, st) {
+  running = on;
+  $("go").textContent = on ? "Stop" : "Start";
+  $("go").disabled = false;
+  if (st && st.recording) recording = st.recording;
+  $("rec").textContent = on && recording ? "Recording raw data to " + recording : "";
+  if (!on) { showPresence(null); }
+}
+$("go").onclick = async () => {
+  setErr(""); $("go").disabled = true;
+  try {
+    if (running) { await post("/api/rf/stop"); setRunning(false); return; }
+    $("big").textContent = "STARTING…"; $("sub").textContent = "Starting the scanner on the board (~2 s).";
+    const j = await post("/api/rf/start", {mode: "sweep", rate: "2M", listen_us: 170, record: true});
+    secs = []; cur = null; recent = []; calStep = 0; recording = null;
+    setRunning(true, j.status); showPresence({state: "listening", basis: "measured", detail: ""});
+    showCal(j.status.baseline);
+  } catch (e) { setErr(e.message); setRunning(false); }
+};
+
+function connect() {
+  const es = new EventSource("/api/rf/events");
+  es.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "config") { if (m.config.mode !== "sweep") { setErr("The scanner is in dwell mode (advanced view). Stop it there, then press Start here."); } setRunning(true); }
+    else if (m.type === "stopped") setRunning(false);
+    else if (m.type === "error") { setErr(m.msg); setRunning(false); }
+    else if (m.type === "update") {
+      if (m.bands) { recent.push({t: performance.now(), sweeps: m.bands.sweeps, hits: m.bands.hits}); tick(m); }
+      if (m.presence) showPresence(m.presence);
+      if (m.status) showCal(m.status.baseline);
+    }
+  };
+  es.onerror = () => { setErr("Lost connection to the vplay server; retrying…"); };
+  es.onopen = () => setErr("");
+}
+
+fetch("/api/rf/status").then((r) => r.json()).then((st) => {
+  bands = st.bands || []; drawBands();
+  if (st.running) { setRunning(true, st); if (st.presence) showPresence(st.presence); showCal(st.baseline); }
+  connect();
+});
+</script>
+</body>
+</html>

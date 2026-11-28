@@ -7,6 +7,7 @@ cannot execute MicroPython code on your attached hardware.
 from __future__ import annotations
 
 import json
+import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,20 @@ from urllib.parse import parse_qs, urlparse
 from vplay import hostinfo
 from vplay.config import Config, load_config
 from vplay.device import DeviceSession
+from vplay.agent import AgentError
 from vplay.payloads import PRESETS, get_preset, serialize_presets
+from vplay.rfmon import MonitorError, RFMonitor
 from vplay.transport import TransportError
+
+
+class _QuietServer(ThreadingHTTPServer):
+    """A browser closing an idle keep-alive connection is normal; do not print a traceback."""
+
+    def handle_error(self, request, client_address) -> None:
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -51,8 +64,9 @@ def _format_exec_response(session: DeviceSession, code: str, timeout: float = 20
     }
 
 
-def make_handler(session: DeviceSession):
-    """Create a request handler class bound to ``session``."""
+def make_handler(session: DeviceSession, monitor: RFMonitor | None = None):
+    """Create a request handler class bound to ``session`` (and the live RF monitor)."""
+    monitor = monitor or RFMonitor(session)
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -68,8 +82,58 @@ def make_handler(session: DeviceSession):
             self.end_headers()
             self.wfile.write(body)
 
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length) if length else b"{}"
+            return json.loads(raw.decode("utf-8") or "{}")
+
+        def _monitor_busy(self) -> bool:
+            if monitor.running:
+                self._send_json({"success": False, "error": "The live RF monitor is using the board; "
+                                 "stop it on /rf first."}, 409)
+                return True
+            return False
+
+        def _serve_events(self) -> None:
+            """Server-Sent Events stream of monitor updates."""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            q = monitor.subscribe()
+            try:
+                self.wfile.write(b"retry: 2000\n\n")
+                while True:
+                    try:
+                        msg = q.get(timeout=15)
+                        data = json.dumps(msg, separators=(",", ":"))
+                        self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+                    except queue.Empty:
+                        self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+            finally:
+                monitor.unsubscribe(q)
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            pages = {"/rf": "rf_simple.html", "/rf/advanced": "rf.html", "/rf.html": "rf.html"}
+            if parsed.path in pages:
+                body = (_STATIC_DIR / pages[parsed.path]).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if parsed.path == "/api/rf/events":
+                self._serve_events()
+                return
+            if parsed.path == "/api/rf/status":
+                self._send_json(monitor.status())
+                return
             if parsed.path in ("/", "/index.html"):
                 body = render_dashboard_html(session.config).encode("utf-8")
                 self.send_response(200)
@@ -80,6 +144,8 @@ def make_handler(session: DeviceSession):
                 return
 
             if parsed.path == "/api/command":
+                if self._monitor_busy():
+                    return
                 qs = parse_qs(parsed.query)
                 cmd_type = qs.get("type", ["blink"])[0]
                 if cmd_type not in PRESETS:
@@ -115,7 +181,36 @@ def make_handler(session: DeviceSession):
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/rf/"):
+                try:
+                    data = self._read_json()
+                    action = parsed.path.rsplit("/", 1)[-1]
+                    if action == "start":
+                        chans = data.get("channels")
+                        res: Any = monitor.start(
+                            mode=str(data.get("mode", "sweep")),
+                            channels=[int(c) for c in chans] if chans else None,
+                            listen_us=int(data.get("listen_us", 170)),
+                            rate=str(data.get("rate", "2M")),
+                            frame_ms=int(data.get("frame_ms", 100)),
+                            record=bool(data.get("record", False)))
+                    elif action == "stop":
+                        monitor.stop()
+                        res = None
+                    elif action == "baseline":
+                        res = monitor.learn_baseline(str(data.get("action", "")))
+                    elif action == "record":
+                        res = {"file": monitor.record(bool(data.get("on")))}
+                    else:
+                        self._send_json({"success": False, "error": "unknown RF action"}, 404)
+                        return
+                    self._send_json({"success": True, "result": res, "status": monitor.status()})
+                except (MonitorError, AgentError, TransportError, ValueError, KeyError) as exc:
+                    self._send_json({"success": False, "error": str(exc)}, 400)
+                return
             if parsed.path in ("/api/custom_eval", "/api/exec"):
+                if self._monitor_busy():
+                    return
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length)
                 try:
@@ -140,17 +235,22 @@ def run_web_server(config: Config | None = None) -> int:
     host = cfg.web.host
     port = cfg.web.port
     with DeviceSession(cfg) as session:
-        httpd = ThreadingHTTPServer((host, port), make_handler(session))
+        monitor = RFMonitor(session)
+        httpd = _QuietServer((host, port), make_handler(session, monitor))
+        httpd.daemon_threads = True  # open live-portal streams must not block shutdown
         display_host = "localhost" if host in ("127.0.0.1", "0.0.0.0", "") else host
         print("==================================================", flush=True)
         print("🚀 vplay Web Control Center & Live Code Inspector", flush=True)
         print(f"   Host OS : {hostinfo.HOST.value}", flush=True)
         print(f"   URL     : http://{display_host}:{port}", flush=True)
+        print(f"   RF live : http://{display_host}:{port}/rf", flush=True)
         print("==================================================", flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             print("\nShutting down web server...", flush=True)
         finally:
+            if monitor.running:
+                monitor.stop()
             httpd.server_close()
     return 0

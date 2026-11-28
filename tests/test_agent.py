@@ -444,3 +444,17 @@ def test_dynamic_payload_needs_feature_and_auto_ack():
     regs.regs[0x01][:] = b"\x01"  # auto-ack on pipe 0 only
     pipes = decode.decode_radio(_snapshot(regs))["pipes"]
     assert (pipes[0]["dynamic"], pipes[1]["dynamic"]) == (True, False)
+
+
+def test_agent_refuses_commands_longer_than_the_board_receives(monkeypatch):
+    board = FakeAgentBoard()
+    monkeypatch.setattr("vplay.device.open_transport", lambda cfg: (board.open(), board)[1])
+    with DeviceSession(Config()) as dev:
+        agent = AgentSession(dev)
+        agent.start()
+        try:
+            with pytest.raises(AgentError, match="bytes"):
+                agent.command("ping", pad="x" * 300)
+            assert agent.command("ping") == "pong"  # the session is still usable
+        finally:
+            agent.stop()

@@ -101,6 +101,16 @@ vplay/
    .\scripts\server.ps1 stop
    ```
 
+5. **Live RF view (`http://localhost:8080/rf`):** press **Start** and the board sweeps all 126
+   channels (~14 sweeps/s). The page says whether the lab gamepad is **TRANSMITTING**, **WEAK SIGNAL**
+   or **QUIET**, using the bands measured on 2026-11-28 (A = ch 11-14, B = ch 36-38; C = ch 56-58 is
+   shown but ignored because local Wi-Fi uses it). Press **Calibrate** with the batteries out
+   (~11 s) so the answer is tested against your room instead of matched to a pattern; the tag under
+   the headline says which. Every run records raw frames to `captures/rfmon-*.jsonl`.
+   **Advanced view** (`/rf/advanced`) has the waterfall, per-channel rates against a baseline, and
+   dwell mode for hop timing. While a scan runs, the control center's preset/exec endpoints answer
+   409 so nothing else drives the radio.
+
 ---
 
 ### Option B: Android (Termux over USB OTG)
@@ -136,7 +146,7 @@ vplay/
 | `vplay exec "<code>"` | Execute an inline MicroPython snippet or `-f script.py` on the ESP32 |
 | `vplay repl` | Open an interactive MicroPython REPL terminal |
 | `vplay flash` | Flash `ESP32_GENERIC-v1.22.2.bin` onto the ESP32 |
-| `vplay web` | Start the Web Control Center on `http://127.0.0.1:8080` |
+| `vplay web` | Start the Web Control Center on `http://127.0.0.1:8080` and the live RF view on `/rf` |
 | `vplay agent watch` | Upload & run the resident telemetry agent; stream decoded radio, GPIO and board state (`--json` for JSON lines) |
 | `vplay agent snapshot` | Print every nRF24 register with decoded fields, pipes, pin roles and wiring warnings |
 | `vplay agent set <FIELD> <VALUE>` | Write a radio register/field by name with read-back, e.g. `RF_CH 58`, `SETUP_AW "3 bytes"`, `CONFIG.PWR_UP on` |

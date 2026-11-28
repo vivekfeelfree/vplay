@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vplay · Live RF Portal</title>
+<style>
+  :root {
+    --bg: #0b0d17; --panel: rgba(22, 27, 44, 0.85); --border: rgba(255, 255, 255, 0.08);
+    --text: #f1f5f9; --muted: #94a3b8; --cyan: #00f2fe; --blue: #4facfe; --green: #10b981;
+    --amber: #f59e0b; --red: #f43f5e;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: linear-gradient(135deg, #0b0d17 0%, #151828 55%, #080911 100%);
+         color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         min-height: 100vh; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 20px;
+           border-bottom: 1px solid var(--border); }
+  h1 { margin: 0; font-size: 1.25rem; font-weight: 650; letter-spacing: .2px; }
+  h1 small { color: var(--muted); font-weight: 400; font-size: .85rem; margin-left: 8px; }
+  .pill { font: 600 12px var(--mono); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border);
+          color: var(--muted); }
+  .pill.on { color: #0b0d17; background: var(--green); border-color: var(--green); }
+  .pill.err { color: #fff; background: var(--red); border-color: var(--red); }
+  .stats { display: flex; gap: 16px; font: 12px var(--mono); color: var(--muted); }
+  .stats b { color: var(--text); font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { margin: 0 0 10px; font-size: .8rem; text-transform: uppercase; letter-spacing: 1.2px;
+             color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; }
+  .card h2 span { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  select, input { background: #0e1220; color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+                  padding: 7px 9px; font: 13px var(--mono); }
+  input.ch { width: 130px; }
+  button { background: #1b2238; color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+           padding: 8px 14px; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+  button.primary { background: linear-gradient(90deg, var(--cyan), var(--blue)); color: #0b0d17; border: 0; }
+  button.danger { border-color: rgba(244, 63, 94, .5); color: #fecdd3; }
+  button.active { background: var(--amber); color: #0b0d17; border-color: var(--amber); }
+  button:disabled { opacity: .45; cursor: default; }
+  .sep { width: 1px; align-self: stretch; background: var(--border); }
+  .stack { display: grid; gap: 16px; }
+  canvas { display: block; width: 100%; image-rendering: pixelated; background: #05060c; border-radius: 6px; }
+  .axis { position: relative; height: 18px; font: 10px var(--mono); color: var(--muted); }
+  .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+  .finding { border: 1px solid var(--border); border-left-width: 4px; border-radius: 8px; padding: 9px 11px;
+             margin-bottom: 9px; background: rgba(5, 6, 12, .45); }
+  .finding .t { font-weight: 600; }
+  .finding .d { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+  .badge { font: 600 10px var(--mono); padding: 1px 7px; border-radius: 999px; margin-right: 6px;
+           vertical-align: 1px; text-transform: uppercase; }
+  .measured { border-left-color: var(--cyan); } .measured .badge { background: var(--cyan); color: #0b0d17; }
+  .compared { border-left-color: var(--green); } .compared .badge { background: var(--green); color: #0b0d17; }
+  .inferred { border-left-color: var(--amber); } .inferred .badge { background: var(--amber); color: #0b0d17; }
+  .note { color: var(--muted); font-size: 12px; }
+  .note code { font-family: var(--mono); color: var(--text); }
+  #log { font: 12px var(--mono); color: var(--muted); max-height: 130px; overflow: auto; white-space: pre-wrap; }
+  .hidden { display: none !important; }
+  .row2 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live RF Portal <small>Si24R1 carrier detector · 2.400–2.525 GHz · 126 × 1 MHz</small></h1>
+  <span id="state" class="pill">stopped</span>
+  <div class="stats">
+    <span>frames <b id="frames">0</b></span>
+    <span title="Share of wall time the radio was listening (the rest is the serial link and agent loop)">coverage <b id="coverage">–</b></span>
+    <span>baseline <b id="base">none</b></span>
+    <span id="recwrap" class="hidden">● REC <b id="recfile"></b></span>
+  </div>
+  <a href="/rf" class="note" style="margin-left:auto">← simple view</a> <a href="/" class="note">control center</a>
+</header>
+
+<main>
+  <div class="stack">
+    <section class="card">
+      <h2>Controls <span id="hint" class="note"></span></h2>
+      <div class="controls">
+        <label>Mode
+          <select id="mode">
+            <option value="sweep">Sweep · all 126 channels (waterfall)</option>
+            <option value="dwell">Focus · timing on a few channels</option>
+          </select>
+        </label>
+        <label id="chwrap" class="hidden">Focus channels
+          <input id="channels" class="ch" value="14 37 58" title="1–8 channel numbers (0–125)">
+        </label>
+        <label>Listen per sample (µs)
+          <input id="listen" type="number" min="170" step="10" value="170" style="width:90px">
+        </label>
+        <label>Receive filter
+          <select id="rate">
+            <option value="2M">2 Mbps (detects on this module)</option>
+            <option value="1M">1 Mbps</option>
+            <option value="250K">250 kbps (detected nothing in 18/18 tests)</option>
+          </select>
+        </label>
+        <button id="start" class="primary">Start</button>
+        <button id="stop" class="danger" disabled>Stop</button>
+        <div class="sep"></div>
+        <button id="learn" disabled title="Collect a baseline with your transmitter OFF, then stop">Learn baseline</button>
+        <button id="clearbase" disabled>Clear baseline</button>
+        <button id="record" disabled title="Save every raw frame to captures/rfmon-*.jsonl">Record</button>
+      </div>
+    </section>
+
+    <section class="card" id="sweepcard">
+      <h2>Waterfall <span>newest at top · each row ≈ 100 ms · brightness = share of sweeps with a detection</span></h2>
+      <div class="axis" id="wifiaxis"></div>
+      <canvas id="wf" width="1008" height="360"></canvas>
+      <div class="axis" id="chaxis"></div>
+      <div class="legend">
+        <span><i class="sw" style="background:linear-gradient(90deg,#05060c,#1d4ed8,#00f2fe,#fde047,#fff)"></i>0 → 100% of sweeps</span>
+        <span><i class="sw" style="background:rgba(245,158,11,.18)"></i>Wi-Fi ch 1 / 6 / 11 (20 MHz)</span>
+      </div>
+    </section>
+
+    <section class="card" id="barscard">
+      <h2>Activity per channel <span id="barsinfo">rolling 20 s window</span></h2>
+      <canvas id="bars" width="1008" height="160"></canvas>
+      <div class="axis" id="chaxis2"></div>
+      <div class="legend">
+        <span><i class="sw" style="background:#4facfe"></i>live rate</span>
+        <span><i class="sw" style="background:transparent;border:2px solid #f1f5f9"></i>baseline rate</span>
+        <span><i class="sw" style="background:#10b981"></i>significantly above baseline</span>
+      </div>
+    </section>
+
+    <section class="card hidden" id="dwellcard">
+      <h2>Focus timeline <span class="row2">window
+        <select id="span"><option value="100">100 ms</option><option value="300" selected>300 ms</option>
+        <option value="1000">1 s</option><option value="5000">5 s</option></select></span></h2>
+      <canvas id="tl" width="1008" height="200"></canvas>
+      <div class="axis" id="tlaxis"></div>
+      <p class="note">Each tick is one transmission event (detections &lt; 2 ms apart merged). With several
+        channels each is revisited only every ~1 ms, so short transmissions are partly missed; use a single
+        channel for precise rhythm, several channels for hop order.</p>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Intelligence <span id="intelinfo"></span></h2>
+      <div id="findings"><p class="note">Start a scan to see findings.</p></div>
+      <div class="legend">
+        <span><span class="badge" style="background:var(--cyan);color:#0b0d17">measured</span>direct count/timing</span>
+        <span><span class="badge" style="background:var(--green);color:#0b0d17">compared</span>vs your baseline (Bonferroni)</span>
+        <span><span class="badge" style="background:var(--amber);color:#0b0d17">inferred</span>pattern match, not proof</span>
+      </div>
+    </section>
+    <section class="card">
+      <h2>How to read this</h2>
+      <p class="note">The detector says only whether a channel had more than about <code>-60 dBm</code> at the
+        moment of sampling, on a 1 MHz grid. A strong nearby signal can light neighbouring channels.
+        To attribute activity to a device: <b>Learn baseline</b> with it off, stop learning, then switch it on.
+        Only <span style="color:var(--green)">compared</span> findings are evidence of a change.</p>
+    </section>
+    <section class="card">
+      <h2>Log</h2>
+      <div id="log"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const N = 126, $ = (id) => document.getElementById(id);
+const WIFI = [[1, 2412], [6, 2437], [11, 2462]];
+let cfg = null, learning = false, recording = false, baseRates = null;
+let liveRates = {}, flagged = new Set(), events = [], lastT = 0;
+
+function log(msg) {
+  const el = $("log"), t = new Date().toLocaleTimeString();
+  el.textContent = `${t}  ${msg}\n` + el.textContent.slice(0, 4000);
+}
+
+// ---------------------------------------------------------------- axes
+function buildAxes() {
+  for (const id of ["chaxis", "chaxis2"]) {
+    const el = $(id); el.innerHTML = "";
+    for (let ch = 0; ch < N; ch += 10) {
+      const s = document.createElement("span");
+      s.style.left = `${(ch + 0.5) / N * 100}%`; s.textContent = `${ch} · ${2400 + ch}`;
+      el.appendChild(s);
+    }
+  }
+  const w = $("wifiaxis"); w.innerHTML = "";
+  for (const [n, f] of WIFI) {
+    const s = document.createElement("span");
+    s.style.left = `${(f - 2400 + 0.5) / N * 100}%`; s.style.color = "#f59e0b"; s.textContent = `Wi-Fi ${n}`;
+    w.appendChild(s);
+  }
+}
+
+// ---------------------------------------------------------------- waterfall
+const wf = $("wf"), wctx = wf.getContext("2d"), CW = wf.width / N, ROW = 3;
+function colour(v) {  // 0..1 -> dark, blue, cyan, yellow, white
+  const stops = [[5, 6, 12], [29, 78, 216], [0, 242, 254], [253, 224, 71], [255, 255, 255]];
+  const x = Math.min(1, Math.max(0, v)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
+  const a = stops[i], b = stops[i + 1];
+  return `rgb(${a.map((c, k) => Math.round(c + (b[k] - c) * f)).join(",")})`;
+}
+function clearWaterfall() { wctx.fillStyle = "#05060c"; wctx.fillRect(0, 0, wf.width, wf.height); drawWifiBands(); }
+function drawWifiBands() {
+  wctx.fillStyle = "rgba(245,158,11,0.045)";
+  for (const [, f] of WIFI) wctx.fillRect((f - 10 - 2400) * CW, 0, 20 * CW, wf.height);
+}
+function addRow(row) {
+  wctx.drawImage(wf, 0, 0, wf.width, wf.height - ROW, 0, ROW, wf.width, wf.height - ROW);
+  wctx.fillStyle = "#05060c"; wctx.fillRect(0, 0, wf.width, ROW);
+  for (const [ch, c] of Object.entries(row.counts)) {
+    // gamma lifts rare detections into view; true shares are in the bars below
+    wctx.fillStyle = colour(Math.pow(c / row.sweeps, 0.45)); wctx.fillRect(+ch * CW, 0, CW - 0.5, ROW);
+  }
+  wctx.fillStyle = "rgba(245,158,11,0.045)";
+  for (const [, f] of WIFI) wctx.fillRect((f - 10 - 2400) * CW, 0, 20 * CW, ROW);
+}
+
+// ---------------------------------------------------------------- bars
+const bars = $("bars"), bctx = bars.getContext("2d");
+function drawBars() {
+  const H = bars.height, W = bars.width, bw = W / N;
+  bctx.clearRect(0, 0, W, H); bctx.fillStyle = "#05060c"; bctx.fillRect(0, 0, W, H);
+  const vals = Object.values(liveRates).concat(baseRates ? Object.values(baseRates) : []);
+  const max = Math.max(0.02, ...vals);
+  bctx.fillStyle = "rgba(148,163,184,0.25)"; bctx.font = "10px monospace";
+  bctx.fillText(`scale max ${(max * 100).toFixed(1)}% of sweeps`, 6, 12);
+  for (let ch = 0; ch < N; ch++) {
+    const v = liveRates[ch] || 0, h = v / max * (H - 18);
+    bctx.fillStyle = flagged.has(ch) ? "#10b981" : "#4facfe";
+    if (h > 0) bctx.fillRect(ch * bw + 1, H - h, bw - 2, h);
+    if (baseRates && baseRates[ch]) {
+      const bh = baseRates[ch] / max * (H - 18);
+      bctx.strokeStyle = "#f1f5f9"; bctx.lineWidth = 1.5; bctx.strokeRect(ch * bw + 1, H - bh, bw - 2, bh);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- dwell timeline
+const tl = $("tl"), tctx = tl.getContext("2d");
+function drawTimeline() {
+  const W = tl.width, H = tl.height, span = +$("span").value;
+  tctx.fillStyle = "#05060c"; tctx.fillRect(0, 0, W, H);
+  if (!cfg || cfg.mode !== "dwell") return;
+  const chans = cfg.channels, lane = H / chans.length, t1 = lastT, t0 = t1 - span;
+  const colours = ["#00f2fe", "#f59e0b", "#10b981", "#f472b6", "#a78bfa", "#fde047", "#fb923c", "#94a3b8"];
+  chans.forEach((ch, i) => {
+    tctx.fillStyle = "rgba(255,255,255,0.04)"; if (i % 2) tctx.fillRect(0, i * lane, W, lane);
+    tctx.fillStyle = "#94a3b8"; tctx.font = "11px monospace"; tctx.fillText(`ch ${ch}`, 6, i * lane + 14);
+  });
+  for (const [t, ch] of events) {
+    if (t < t0) continue;
+    const i = chans.indexOf(ch); if (i < 0) continue;
+    const x = (t - t0) / span * W;
+    tctx.fillStyle = colours[i % colours.length];
+    tctx.fillRect(x - 1, i * lane + 4, Math.max(2, W / span * 0.8), lane - 8);
+  }
+  const ax = $("tlaxis"); ax.innerHTML = "";
+  for (let k = 0; k <= 4; k++) {
+    const s = document.createElement("span"); s.style.left = `${k * 25}%`;
+    s.textContent = k === 4 ? "now" : `-${Math.round(span * (4 - k) / 4)} ms`; ax.appendChild(s);
+  }
+}
+setInterval(drawTimeline, 100);
+
+// ---------------------------------------------------------------- findings
+function esc(s) { return String(s).replace(/[&<>]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c])); }
+function showIntel(intel) {
+  const box = $("findings"), fs = intel.findings || [];
+  if (intel.window_sweeps !== undefined) $("intelinfo").textContent = `${intel.window_sweeps} sweeps in window`;
+  if (intel.window_ms !== undefined) $("intelinfo").textContent =
+    `${(intel.window_ms / 1000).toFixed(1)} s window · revisit ${intel.resolution_ms} ms`;
+  box.innerHTML = fs.length ? fs.map((f) =>
+    `<div class="finding ${f.basis}"><div class="t"><span class="badge">${f.basis}</span>${esc(f.title)}</div>` +
+    `<div class="d">${esc(f.detail)}</div></div>`).join("")
+    : `<p class="note">No activity in the current window.</p>`;
+  if (intel.rates) {
+    liveRates = Object.fromEntries(Object.entries(intel.rates).map(([k, v]) => [+k, v]));
+    baseRates = intel.baseline_rates ? Object.fromEntries(Object.entries(intel.baseline_rates).map(([k, v]) => [+k, v])) : null;
+    flagged = new Set(fs.filter((f) => f.kind === "above_baseline").flatMap((f) => f.channels));
+    drawBars();
+  }
+}
+
+// ---------------------------------------------------------------- status / UI state
+function setRunning(on) {
+  $("state").textContent = on ? `scanning · ${cfg ? cfg.mode : ""}` : "stopped";
+  $("state").className = "pill" + (on ? " on" : "");
+  $("start").disabled = on; $("stop").disabled = !on;
+  $("learn").disabled = !on || !cfg || cfg.mode !== "sweep";
+  $("clearbase").disabled = !on || !cfg || cfg.mode !== "sweep";
+  $("record").disabled = !on;
+  for (const id of ["mode", "channels", "listen", "rate"]) $(id).disabled = on;
+}
+function showStatus(st) {
+  if (!st) return;
+  if (st.frames !== undefined) $("frames").textContent = st.frames;
+  if (st.coverage !== undefined && st.coverage !== null) $("coverage").textContent = `${Math.round(st.coverage * 100)}%`;
+  const b = st.baseline;
+  if (b) {
+    learning = b.learning;
+    $("learn").textContent = learning ? `Stop learning (${b.learning_sweeps})` : "Learn baseline";
+    $("learn").classList.toggle("active", learning);
+    $("base").textContent = learning ? `learning… ${b.learning_sweeps}` : (b.baseline_sweeps ? `${b.baseline_sweeps} sweeps` : "none");
+  }
+  if (st.recording !== undefined) {
+    recording = !!st.recording; $("recwrap").classList.toggle("hidden", !recording);
+    $("record").textContent = recording ? "Stop recording" : "Record";
+    $("record").classList.toggle("active", recording);
+  }
+}
+function applyMode() {
+  const dwell = $("mode").value === "dwell";
+  $("chwrap").classList.toggle("hidden", !dwell);
+  $("sweepcard").classList.toggle("hidden", dwell);
+  $("barscard").classList.toggle("hidden", dwell);
+  $("dwellcard").classList.toggle("hidden", !dwell);
+  $("hint").textContent = dwell ? "Focus: precise timing and hop order on the chosen channels"
+                                : "Sweep: where activity is; learn a baseline to attribute it";
+}
+$("mode").onchange = applyMode;
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (!j.success) throw new Error(j.error || r.statusText);
+  return j;
+}
+$("start").onclick = async () => {
+  const body = {mode: $("mode").value, listen_us: +$("listen").value, rate: $("rate").value};
+  if (body.mode === "dwell") {
+    body.channels = $("channels").value.split(/[\s,]+/).filter(Boolean).map(Number);
+    if (!body.channels.length || body.channels.length > 8 || body.channels.some((c) => !(c >= 0 && c <= 125))) {
+      log("Focus channels: 1-8 numbers between 0 and 125"); return;
+    }
+  }
+  $("start").disabled = true; log(`starting ${body.mode}…`);
+  try {
+    const j = await post("/api/rf/start", body);
+    cfg = j.result; events = []; liveRates = {}; baseRates = null; flagged = new Set();
+    clearWaterfall(); drawBars(); setRunning(true); showStatus(j.status); log(`scanning ${cfg.mode} ${cfg.channels.length} ch`);
+  } catch (e) { log(`start failed: ${e.message}`); setRunning(false); }
+};
+$("stop").onclick = async () => { try { await post("/api/rf/stop"); } catch (e) { log(e.message); } setRunning(false); log("stopped"); };
+$("learn").onclick = async () => {
+  try { const j = await post("/api/rf/baseline", {action: learning ? "stop" : "start"}); showStatus(j.status);
+        log(learning ? "baseline frozen" : "learning baseline: keep your transmitter OFF"); } catch (e) { log(e.message); }
+};
+$("clearbase").onclick = async () => { try { const j = await post("/api/rf/baseline", {action: "clear"}); showStatus(j.status); log("baseline cleared"); } catch (e) { log(e.message); } };
+$("record").onclick = async () => {
+  try { const j = await post("/api/rf/record", {on: !recording}); showStatus(j.status);
+        if (j.result.file) { $("recfile").textContent = j.result.file; log((recording ? "recording to " : "saved ") + j.result.file); } }
+  catch (e) { log(e.message); }
+};
+
+// ---------------------------------------------------------------- stream
+function connect() {
+  const es = new EventSource("/api/rf/events");
+  es.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "config") { cfg = m.config; $("mode").value = cfg.mode; applyMode(); setRunning(true); }
+    else if (m.type === "stopped") setRunning(false);
+    else if (m.type === "error") { log(m.msg); $("state").textContent = "error"; $("state").className = "pill err"; setRunning(false); }
+    else if (m.type === "log") log(`board: ${m.msg}`);
+    else if (m.type === "update") {
+      lastT = m.t_ms;
+      if (m.row) addRow(m.row);
+      if (m.events) { events.push(...m.events); const cut = lastT - 6000; while (events.length && events[0][0] < cut) events.shift(); }
+      if (m.intel) showIntel(m.intel);
+      showStatus(m.status);
+    }
+  };
+  es.onerror = () => { $("state").textContent = "reconnecting…"; };
+}
+
+buildAxes(); clearWaterfall(); drawBars(); applyMode();
+fetch("/api/rf/status").then((r) => r.json()).then((st) => { if (st.running) { cfg = st.config; $("mode").value = cfg.mode; applyMode(); setRunning(true); showStatus(st); } });
+connect();
+</script>
+</body>
+</html>

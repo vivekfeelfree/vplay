@@ -29,6 +29,10 @@ AGENT_SOURCE = Path(__file__).resolve().parent / "device" / "vplay_agent.py"
 REMOTE_PATH = "/vplay_agent.py"
 PREFIX = "@V "
 UPLOAD_CHUNK = 1536  # bytes of source per Raw-REPL exec while uploading
+#: Longest command line the agent receives reliably. Measured on the lab board: lines up to
+#: ~230 bytes arrived 5/5 even while it streamed telemetry; 270-530 bytes were corrupted
+#: ("syntax error in JSON") 3-5 times in 5, consistent with a small device-side stdin buffer.
+MAX_COMMAND_BYTES = 200
 
 Listener = Callable[[dict[str, Any], "dict[str, Any] | None"], None]
 """``listener(raw_message, decoded_or_None)``, called on the reader thread."""
@@ -261,6 +265,11 @@ class AgentSession:
         with self._pending_lock:
             self._pending[rid] = (event, box)
         line = json.dumps({"id": rid, "c": c, **args}, separators=(",", ":")) + "\n"
+        if len(line) > MAX_COMMAND_BYTES:
+            with self._pending_lock:
+                self._pending.pop(rid, None)
+            raise AgentError(f"command {c!r} is {len(line)} bytes; the board only receives "
+                             f"<= {MAX_COMMAND_BYTES} reliably")
         with self._write_lock:
             t.write(line.encode("utf-8"))
         if not event.wait(timeout):
