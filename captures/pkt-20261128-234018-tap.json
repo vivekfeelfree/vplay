@@ -1,0 +1,1 @@
+{"kind": "pkt-capture", "label": "tap", "created": "2026-11-28T23:40:18+05:30", "board_uid": "680947ba074c", "meta": {"max_frames": 220, "kept_rpd": 0, "seconds": 6.0, "aw_read": 0, "addr_read": "5555e7e7e7", "rf_setup": 15, "channel": 14, "frames": 0, "full": false, "seen": 4942, "aw_set": 0, "elapsed_us": 6007614}, "frames": []}
