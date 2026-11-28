@@ -276,7 +276,7 @@ def test_monitor_presence_calibration_and_band_push(tmp_path):
     for i in range(150):
         sweep(1 << 57 if i % 3 == 0 else 0)  # gamepad off: only Wi-Fi in band C
     m.learn_baseline("stop")
-    assert m.baseline_core == [0, 150]
+    assert m.baseline_core == [0, 150] and m.baseline_info()["baseline_core_hits"] == 0
     upd = m.snapshot_update()
     assert upd["bands"]["sweeps"] == 150 and upd["bands"]["hits"] == [0, 0, 50]
     assert upd["presence"]["state"] == "quiet" and upd["presence"]["basis"] == "compared"

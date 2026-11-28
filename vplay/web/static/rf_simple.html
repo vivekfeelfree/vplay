@@ -228,6 +228,11 @@ function showCal(b) {
     $("calText").innerHTML = calStep === 2
       ? "<b>Done.</b> Put the batteries back in — the headline is now tested against this calibration."
       : "Calibrated for this run. Recalibrate if you move the board or the Wi-Fi load changes.";
+    if (b.baseline_core_hits) {
+      $("calText").innerHTML = `<b style="color:var(--amber)">This calibration is not clean:</b> ${b.baseline_core_hits} of ${b.baseline_sweeps}
+        calibration sweeps had activity in bands A/B, so the gamepad was probably still transmitting. Take the batteries out,
+        wait a few seconds, and recalibrate; until then real activity can be missed.`;
+    }
     $("calBtn").textContent = "Recalibrate";
   } else {
     $("calState").textContent = "· not calibrated";

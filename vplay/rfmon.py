@@ -166,7 +166,9 @@ class RFMonitor:
         b = self.baseline
         return {"learning": self.learning is not None,
                 "learning_sweeps": self.learning.sweeps if self.learning else 0,
-                "baseline_sweeps": b.sweeps if b else 0}
+                "baseline_sweeps": b.sweeps if b else 0,
+                # sweeps with gamepad-band (A/B) activity during calibration: should be 0
+                "baseline_core_hits": self.baseline_core[0] if self.baseline_core else 0}
 
     def record(self, on: bool) -> str | None:
         with self._lock:
