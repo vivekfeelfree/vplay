@@ -12,6 +12,7 @@ Package layout
 - :mod:`vplay.terminal`   - interactive REPL terminal (Windows console and POSIX tty)
 - :mod:`vplay.agent`      - resident telemetry agent: on-board MicroPython program + host session
 - :mod:`vplay.decode`     - nRF24L01+/Si24R1 register map and ESP32 GPIO/board decoders
+- :mod:`vplay.survey`     - controlled RF carrier survey (baseline vs device under test) and analysis
 - :mod:`vplay.web`        - local web control center
 - :mod:`vplay.cli`        - ``vplay`` command-line entry point
 """

@@ -13,6 +13,9 @@ Subcommands
 * ``vplay agent snapshot``     print one decoded snapshot (``--json`` for machine-readable)
 * ``vplay agent set F V``      write a radio register or field by name, e.g. ``RF_CH 58``
 * ``vplay agent schema``       print the register/command schema the UI is built from
+* ``vplay survey run``         controlled RF survey: baseline vs device-on, interleaved rounds
+* ``vplay survey analyze F``   re-analyze a saved survey file
+* ``vplay survey quick``       one carrier-detect sweep of channels 0-125
 """
 
 from __future__ import annotations
@@ -85,6 +88,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("field", help="REGISTER, REGISTER.FIELD, FIELD or 0xADDR")
     p_set.add_argument("value", help="Number (58, 0x3A), on/off, or a named value ('2 bytes')")
     agent_sub.add_parser("schema", help="Print the register & command schema as JSON")
+
+    p_survey = sub.add_parser("survey", help="Controlled RF carrier survey (which channels are busy, and why)")
+    survey_sub = p_survey.add_subparsers(dest="survey_action")
+    for name, help_text in (("run", "Interleaved baseline/idle/active session, saved to captures/"),
+                            ("quick", "One sweep of channels 0-125, printed")):
+        sp = survey_sub.add_parser(name, help=help_text)
+        sp.add_argument("--passes", type=int, default=300 if name == "run" else 100,
+                        help="Sweeps of all 126 channels per run")
+        sp.add_argument("--listen-us", type=int, default=300, help="RX time per sample, >= 170 us")
+        sp.add_argument("--rate", choices=["2M", "1M", "250K"], default="2M",
+                        help="Receive data rate (sets the receive filter bandwidth)")
+        if name == "run":
+            sp.add_argument("--rounds", type=int, default=3, help="Rounds of A,B,C (default 3)")
+            sp.add_argument("--out", default="captures", help="Directory for the session file")
+            sp.add_argument("--note", default="", help="Free-text note stored in the file")
+    p_an = survey_sub.add_parser("analyze", help="Analyze a saved survey session file")
+    p_an.add_argument("file", help="captures/survey-*.json")
 
     return parser
 
@@ -388,6 +408,53 @@ def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_survey(cfg: Config, args: argparse.Namespace) -> int:
+    import json
+
+    from vplay import survey
+
+    action = args.survey_action
+    if action == "analyze":
+        data = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        print(survey.report(data))
+        return 0
+    if action not in ("run", "quick"):
+        print("Usage: vplay survey {run,quick,analyze} (see --help)", file=sys.stderr)
+        return 2
+    try:
+        with DeviceSession(cfg) as dev:
+            if action == "quick":
+                res = survey.sweep(dev, cfg.pins, args.passes, args.listen_us, args.rate)
+                busy = {ch: c for ch, c in enumerate(res["counts"]) if c}
+                print(f"{args.passes} passes in {res['ms'] / 1000:.1f} s at {args.rate}; "
+                      f"detections per channel (of {args.passes}):")
+                print("  " + (", ".join(f"{ch}:{c}" for ch, c in busy.items()) or "none"))
+                print("Note: without a baseline this does not say what is transmitting.")
+                return 0
+            print("vplay RF survey: conditions alternate each round; follow each prompt.")
+            data: dict = {}
+            try:
+                survey.run_session(dev, cfg.pins, rounds=args.rounds, passes=args.passes,
+                                   listen_us=args.listen_us, rate=args.rate, note=args.note,
+                                   record=data)
+            except KeyboardInterrupt:
+                if data.get("runs"):
+                    data["aborted"] = True
+                    path = survey.save(data, args.out)
+                    print(f"\nAborted; {len(data['runs'])} completed runs saved to {path} "
+                          "(marked aborted).", file=sys.stderr)
+                else:
+                    print("\nAborted before any run completed; nothing saved.", file=sys.stderr)
+                return 130
+        path = survey.save(data, args.out)
+        print(f"\nSaved {path}\n")
+        print(survey.report(data))
+        return 0
+    except (TransportError, survey.SurveyError) as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     hostinfo.configure_console()
     parser = _build_parser()
@@ -432,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
         except (TransportError, FileNotFoundError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 1
+    if args.subcommand == "survey":
+        return cmd_survey(cfg, args)
     if args.subcommand == "agent":
         return cmd_agent(cfg, args)
     if args.subcommand == "web":

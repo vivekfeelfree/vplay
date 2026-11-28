@@ -168,6 +168,14 @@ PRESET_LIST: tuple[Preset, ...] = (
         filename="gc_collect.py",
         timeout=8.0,
     ),
+    Preset(
+        key="rf_survey",
+        title="📊 RF Carrier Survey (all 126 channels)",
+        desc="Counts carrier detections per channel 0-125 over 100 passes using the CE-low latch read "
+             "required by the Si24R1. Use `vplay survey` for controlled gamepad on/off comparisons.",
+        filename="rf_survey.py",
+        timeout=60.0,
+    ),
 )
 
 PRESETS: dict[str, Preset] = {p.key: p for p in PRESET_LIST}

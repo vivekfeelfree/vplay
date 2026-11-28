@@ -155,6 +155,14 @@
      - ESP32 module shield: `ESP-32 WIFI`, FC and CE marks, `WIFI+BT SoC Inside ISM2.4G 802.11/b/g/n`. The SoC was identified as ESP32-D0WD-V3 in Session 3.
      - USB bridge: `SILABS CP2102 FPC08X 2433+`.
      - So the transceiver is marked Si24R1, yet it powers up with `RF_SETUP = 0x0F` against the datasheet's `0x0E` (item 7). The marking cannot tell a silicon revision difference from a relabeled/clone part. Code lines are recorded as printed, not decoded.
+  9. **Carrier-detect read method (measured):** The Si24R1 datasheet says register 0x09 updates only on a valid packet or when the chip leaves RX for standby (CE low). On this module, 40 sweeps of channels 0-125 gave:
+     - Reading with CE held high (the method `rf_sweep`, `live_exercise` and `nrf24_driver` use): **0 detections**.
+     - Reading right after CE low: **21 detections**, all on channels 57-66.
+     - So Session 8's sweep data came from a read method that barely works on this chip. `rf_sweep` and `live_exercise` also only check even channels 0-80.
+     - A later 100-pass sweep with the latch method again showed only channels 57-66 (3-9 hits each). That is a contiguous ~10 MHz block, typical of a Wi-Fi channel. It was recorded with a controller powered on but not paired (game stick off), and without a baseline, so it is unattributed.
+  10. **Controlled survey tool:** Added `vplay survey` (`rf_survey` preset + `vplay/survey.py`).
+     - It alternates A (all controllers' batteries out), B (one controller on, idle) and C (one button held) over several rounds, and saves every run's raw counts with timestamps.
+     - A channel is attributed only if it beats A in every round and passes a one-sided two-proportion z-test with a Bonferroni correction over 126 channels.
 * **Open questions:**
   - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).

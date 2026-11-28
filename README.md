@@ -14,7 +14,7 @@ Modern retro game sticks (Game Stick 4K, Game Stick Lite, etc.) communicate over
   * **Android / Termux:** Uses the `usb` transport (`Cp210xUsbTransport`), speaking the raw CP210x vendor protocol over PyUSB/libusb without requiring root or kernel `/dev/ttyUSB*` drivers.
 * **Embedded Transceiver Controller:** ESP32-D0WD-V3 (Dual-Core 240 MHz) running MicroPython v1.22.2 Raw REPL.
 * **RF Airlink Radio:** nRF24L01+ / Si24R1 transceiver with Power Amplifier (PA) + Low-Noise Amplifier (LNA) antenna.
-* **Interactive Web UI & CLI:** Real-time Web Control Center (`http://127.0.0.1:8080`) and unified `vplay` CLI with 18 built-in hardware & RF presets, live MicroPython code injection, and interactive REPL.
+* **Interactive Web UI & CLI:** Real-time Web Control Center (`http://127.0.0.1:8080`) and unified `vplay` CLI with 19 built-in hardware & RF presets, live MicroPython code injection, and interactive REPL.
 
 ---
 
@@ -55,9 +55,10 @@ vplay/
 │   ├── device.py               # Thread-safe, auto-reconnecting device session
 │   ├── flasher.py              # Cross-platform esptool firmware flasher
 │   ├── terminal.py             # Cross-platform interactive REPL terminal
-│   ├── payloads/               # 18 standalone MicroPython device payloads (.py)
+│   ├── payloads/               # 19 standalone MicroPython device payloads (.py)
 │   ├── agent/                  # Resident telemetry agent: host session + device/vplay_agent.py
 │   ├── decode.py               # nRF24/Si24R1 register map, GPIO/IO_MUX & board decoders
+│   ├── survey.py               # Controlled RF carrier survey (baseline vs device) & analysis
 │   ├── web/                    # Local Web Control Center (http://127.0.0.1:8080)
 │   └── cli.py                  # Unified `vplay` CLI entry point
 ├── scripts/                    # Portable CLI/script wrappers + server.sh & server.ps1
@@ -130,7 +131,7 @@ vplay/
 | Command | Description |
 | :--- | :--- |
 | `vplay doctor` | Check host OS, Windows PnP driver state, serial ports, and live ESP32 REPL link |
-| `vplay presets` | List all 18 built-in MicroPython hardware & RF analysis presets |
+| `vplay presets` | List all 19 built-in MicroPython hardware & RF analysis presets |
 | `vplay run <preset>` | Execute a preset on the ESP32 (`blink`, `specs`, `spi_scan`, `rf_sweep`, `promiscuous`, `isolator`, `button_mapper`, `live_exercise`, ...) |
 | `vplay exec "<code>"` | Execute an inline MicroPython snippet or `-f script.py` on the ESP32 |
 | `vplay repl` | Open an interactive MicroPython REPL terminal |
@@ -140,6 +141,9 @@ vplay/
 | `vplay agent snapshot` | Print every nRF24 register with decoded fields, pipes, pin roles and wiring warnings |
 | `vplay agent set <FIELD> <VALUE>` | Write a radio register/field by name with read-back, e.g. `RF_CH 58`, `SETUP_AW "3 bytes"`, `CONFIG.PWR_UP on` |
 | `vplay agent schema` | Print the register & command schema (JSON) the UI is built from |
+| `vplay survey run` | Controlled RF survey: alternates baseline (all controllers off) / idle / button-held over several rounds, saves raw counts to `captures/`, and attributes a channel only if it beats the baseline in every round and passes a Bonferroni-corrected test |
+| `vplay survey analyze <file>` | Re-analyze a saved survey session |
+| `vplay survey quick` | One carrier-detect sweep of channels 0-125 (no baseline, so it does not identify the source) |
 
 ---
 

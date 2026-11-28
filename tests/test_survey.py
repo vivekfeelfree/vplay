@@ -1,0 +1,159 @@
+"""Tests for the RF survey: on-board sweep logic and the attribution analysis."""
+
+from __future__ import annotations
+
+import builtins
+import json
+import types
+
+import pytest
+
+from vplay import survey
+from vplay.config import Pins
+from vplay.payloads import get_preset
+
+
+class LatchRadio:
+    """Si24R1-like register file: 0x09 only updates when CE falls (RX -> standby)."""
+
+    def __init__(self, busy_channels):
+        self.regs = {0x00: 0x08, 0x05: 0x02, 0x06: 0x0F, 0x09: 0}
+        self.busy = set(busy_channels)
+        self.ce = 0
+
+    def set_ce(self, v):
+        if self.ce and not v:  # falling edge: latch the detector for the current channel
+            rx_on = self.regs[0x00] & 0x03 == 0x03
+            self.regs[0x09] = int(rx_on and self.regs[0x05] in self.busy)
+        self.ce = v
+
+    def transfer(self, tx):
+        cmd = tx[0]
+        if cmd < 0x20:
+            return bytes([0x0E, self.regs.get(cmd & 0x1F, 0)])
+        self.regs[cmd & 0x1F] = tx[1]
+        return b"\x0e\x00"
+
+
+def run_payload(radio: LatchRadio, args: dict, pins: Pins | None = None) -> dict:
+    pins = pins or Pins()
+
+    class Pin:
+        OUT = 1
+
+        def __init__(self, n, mode=None, value=0):
+            self.n = n
+            if n == pins.ce:
+                radio.set_ce(value)
+
+        def __call__(self, v):
+            if self.n == pins.ce:
+                radio.set_ce(v)
+
+    class SPI:
+        def __init__(self, *a, **k):
+            pass
+
+        def write(self, b):
+            radio.transfer(bytes(b))
+
+        def write_readinto(self, tx, rx):
+            rx[:] = radio.transfer(bytes(tx))
+
+    fake_time = types.SimpleNamespace(sleep_us=lambda us: None, sleep_ms=lambda ms: None,
+                                      ticks_ms=lambda: 0, ticks_diff=lambda a, b: a - b)
+    mods = {"machine": types.SimpleNamespace(Pin=Pin, SPI=SPI), "time": fake_time, "json": json}
+    real_import = builtins.__import__
+
+    def fake_import(name, *a, **k):
+        return mods[name] if name in mods else real_import(name, *a, **k)
+
+    out: list[str] = []
+    env = {"__builtins__": {**vars(builtins), "__import__": fake_import, "print": out.append}}
+    code = f"SURVEY = {args!r}\n" + get_preset("rf_survey").render(pins)
+    exec(compile(code, "rf_survey.py", "exec"), env)  # noqa: S102 - our own payload
+    line = next(o for o in out if o.startswith(survey.PREFIX))
+    return json.loads(line[len(survey.PREFIX):])
+
+
+def test_payload_counts_only_busy_channels_and_restores_registers():
+    radio = LatchRadio(busy_channels={40, 77})
+    res = run_payload(radio, {"passes": 5, "listen_us": 300, "rf_setup": 0x0F, "first": 0, "last": 125})
+    assert len(res["counts"]) == 126
+    assert {ch: c for ch, c in enumerate(res["counts"]) if c} == {40: 5, 77: 5}
+    assert (radio.regs[0x00], radio.regs[0x05], radio.regs[0x06], radio.ce) == (0x08, 0x02, 0x0F, 0)
+
+
+def test_payload_rejects_too_short_listen_window():
+    with pytest.raises(ValueError, match="170"):
+        run_payload(LatchRadio(set()), {"passes": 1, "listen_us": 100, "rf_setup": 0x0F,
+                                         "first": 0, "last": 125})
+
+
+def _session(counts_by_run):
+    return {
+        "version": 1, "passes": 100, "conditions": {"A": "off", "B": "idle", "C": "button"},
+        "runs": [{"round": r, "condition": c, "counts": counts}
+                 for (r, c), counts in counts_by_run.items()],
+    }
+
+
+def _counts(**hits):
+    c = [0] * 126
+    for ch, v in hits.items():
+        c[int(ch[2:])] = v
+    return c
+
+
+def test_analysis_attributes_only_consistent_significant_channels():
+    runs = {}
+    for r in (1, 2, 3):
+        # ch 60: ambient Wi-Fi, equally busy in every condition -> never attributed
+        # ch 30: only with the button held, every round -> attributed to C
+        # ch 90: high in C in only one round -> not consistent -> not attributed
+        runs[(r, "A")] = _counts(ch60=20)
+        runs[(r, "B")] = _counts(ch60=21)
+        runs[(r, "C")] = _counts(ch60=19, ch30=25, ch90=60 if r == 2 else 0)
+    a = survey.analyze(_session(runs))
+    assert a["attributed"] == {"B": [], "C": [30]}
+    assert a["baseline_busy"] == {60: 0.2}  # 20 hits per 100-pass round
+    text = survey.report(_session(runs))
+    assert "ATTRIBUTED channels [30]" in text and "no channel attributed" in text
+
+
+def test_analysis_rejects_incomplete_session():
+    with pytest.raises(survey.SurveyError, match="missing"):
+        survey.analyze(_session({(1, "A"): _counts(), (1, "B"): _counts()}))
+
+
+def test_run_session_interleaves_and_keeps_partial_record(monkeypatch, tmp_path):
+    order = []
+
+    def fake_sweep(dev, pins, passes, listen_us=300, rate="2M", first=0, last=125):
+        return {"counts": _counts(ch1=1), "ms": 10}
+
+    monkeypatch.setattr(survey, "sweep", fake_sweep)
+    monkeypatch.setattr(survey, "board_uid", lambda dev: "abc")
+    prompts = iter(["", "batteries in", "", "", "", ""])
+
+    def prompt(text):
+        order.append(text.split("Condition ")[1][0])
+        return next(prompts)
+
+    data = survey.run_session(object(), Pins(), rounds=2, passes=10, prompt=prompt, log=lambda m: None)
+    assert order == ["A", "B", "C", "A", "B", "C"]
+    assert [r["note"] for r in data["runs"]][:2] == ["", "batteries in"]
+    path = survey.save(data, tmp_path)
+    assert json.loads(path.read_text())["board_uid"] == "abc"
+
+    record: dict = {}
+
+    def interrupting(text):
+        if len(record.get("runs", [])) == 2:
+            raise KeyboardInterrupt
+        return ""
+
+    with pytest.raises(KeyboardInterrupt):
+        survey.run_session(object(), Pins(), rounds=3, passes=10, prompt=interrupting,
+                           log=lambda m: None, record=record)
+    assert [r["condition"] for r in record["runs"]] == ["A", "B"]
