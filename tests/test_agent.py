@@ -142,7 +142,7 @@ def test_decode_gpio_and_board():
     assert rows[2] == {**rows[2], "role": "status LED", "function": "GPIO", "direction": "out", "level": 1}
     assert rows[12]["function"] == "HSPIQ" and rows[12]["direction"] == "in" and rows[12]["strapping"]
     assert rows[16]["pull"] == "up" and rows[16]["role"] == "radio CE"
-    assert any("GPIO12" in w and "flash voltage" in w for w in out["warnings"])
+    assert any("GPIO12" in w and "1.8 V VDD_SDIO" in w for w in out["warnings"])
 
     board = decode.decode_board({"freq": 240_000_000, "free": 75_000, "alloc": 25_000, "temp_f": 122,
                                  "fs": [4096, 512, 500]})

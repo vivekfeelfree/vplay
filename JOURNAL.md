@@ -94,6 +94,7 @@
      - `RF_SETUP (0x06)`: `0x0F` (Si24R1 High Power +7dBm, 2Mbps mode)
      - `STATUS (0x07)`: `0x0E` (RX_EMPTY, clear interrupts)
      - `TX_ADDR (0x10)`: `0xE7 0xE7 0xE7 0xE7 0xE7` (5-byte address)
+     - ⚠️ *Correction (2026-11-28, Session 10):* `RF_SETUP = 0x0F` is **not** the reset value. Both the nRF24L01+ and the Si24R1 (Rev 1.2) datasheets give `0x0E`. The other four values above do match. `0x0F` is what the `rf_sweep` / `sniffer_live` / `promiscuous` presets (added in Session 6) write, so it was probably left over from an earlier run.
   3. **Milestone Status:** **Milestone 3 100% COMPLETE & VERIFIED.** Transitioning to **Milestone 4: 2.4GHz RF Airlink Sniffing & Bitmask Mapping**.
   4. **Web Server USB Timeout & Script Interrupt Fix:**
      - *Issue:* Running `sniffer_live` previously locked the ESP32 in an 8-second blocking loop while `web_server.py` timed out after 4 seconds, causing serial buffer desynchronization.
@@ -128,14 +129,24 @@
   3. **Codebase Pushed:** Committed all 32 files (firmware, laboratory logs, datasheets, Python & MicroPython toolchain) and pushed to branch `main`.
   4. **Live GitHub URL:** [https://github.com/vivekfeelfree/vplay](https://github.com/vivekfeelfree/vplay)
 
-
-
-
-
-
-
-
-
-
-
-
+### 2026-11-28 | Session 10: Telemetry Agent, Serial-Link Corruption Fix & Datasheet Cross-Check
+* **Setup:** Windows 11 host, CP2102 on `COM5`, MicroPython v1.22.2. Board UID `680947ba074c` matches the factory MAC from Session 3, so this is the same board.
+* **Actions & Results:**
+  1. **Resident telemetry agent:** Added `vplay agent` (on-board `vplay_agent.py` plus host session and decoder in `vplay/decode.py`). It streams raw nRF24 registers, GPIO/IO_MUX/RTC_IO words and board stats, and accepts register/GPIO commands with read-back.
+  2. **Serial corruption root cause (Windows):** Commands to the running agent were lost, and the board crashed with `UnicodeError`. Cause: `SerialTransport.read()` set `ser.timeout` on every call, and on Windows pyserial applies that by reprogramming the UART (`SetCommTimeouts` + `SetCommState`) about 20 times/s, corrupting concurrent traffic.
+     - *A/B evidence:* with the old read and the new agent, 1 of 30 commands was lost, one host line arrived as `\x00Y {...` instead of `@V {...`, and the board answered `syntax error in JSON`. With the fix, 0 of 300 were lost while telemetry streamed at full rate.
+  3. **Hardware verification (12/12 checks):** The agent's register dump equals an independent SPI read. RF_CH/SETUP_AW/TX_ADDR writes read back correctly. Multi-byte addresses go out LSByte first. Modes decode power-down -> standby-I -> RX. Pull-up/down and LED decoding were correct on 12 free pins. All touched registers were restored.
+  4. **RTC_IO pulls:** On ESP32, RTC-capable pins take pull-ups/downs from RTC_IO pad registers, not IO_MUX (ESP-IDF `gpio.c`/`soc_caps.h`). Mapped on this board by toggling each pull and diffing RTC_IO (`DR_REG_RTCIO_BASE = 0x3FF48400`):
+     - GPIO25 `+0x84`, GPIO26 `+0x88`, GPIO33 `+0x8C`, GPIO4 `+0x94`, GPIO0 `+0x98`, GPIO2 `+0x9C`, GPIO27 `+0xB0`: pull-up bit 27, pull-down bit 28.
+     - GPIO32 `+0x8C`: pull-up bit 22, pull-down bit 23.
+     - GPIO12-15 (radio wired, not toggled) inferred from the same `TOUCH_PADn = 0x94 + 4n` layout.
+  5. **Si24R1 datasheet (Rev 1.2) cross-check:** Confirmed the 3-bit PA table (`7:+7, 6:+4, 5:+3, 4:+1, 3:0, 2:-4, 1:-6, 0:-12 dBm`). Found that:
+     - Register 0x09 is "RSSI" with a -60 dBm threshold (nRF24L01+ RPD: -64 dBm).
+     - `PLL_LOCK` is reserved.
+     - `RF_SETUP` resets to `0x0E`, which corrects Session 7.
+     - The datasheet warns that addresses whose top byte is `0x00/0xFF/0x55/0xAA/0xA5/0x5A` "may lead to receiving failure", which applies to the `55 55 55` sniffing trick.
+  6. **Strapping pins (ESP32 datasheet v5.3 §3):** MISO on GPIO12 is MTDI. High at reset selects a 1.8 V VDD_SDIO, which a 3.3 V-flash DevKit cannot boot from. CSN on GPIO15 is MTDO (boot log/SDIO timing). Both are now flagged by the agent.
+* **Open questions:**
+  - Cold power-on value of `RF_SETUP` (unplug, then `vplay agent snapshot`) to confirm the `0x0F` origin.
+  - Physical marking of the transceiver and PA/LNA chips (registers cannot tell Si24R1 from nRF24L01+).
+  - The controller's true data rate and framing (the 2 Mbps capture does not establish it).

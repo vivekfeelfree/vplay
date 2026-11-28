@@ -28,8 +28,8 @@ The transceiver connects to the ESP32 via the high-speed **HSPI bus** (configura
 | **GND** | **GND** | Ground Plane | Common ground |
 | **SCK** | **GPIO 14** | HSPI Clock | 4.0 MHz SPI clock |
 | **MOSI** | **GPIO 13** | HSPI Master-Out | Data out to transceiver |
-| **MISO** | **GPIO 12** | HSPI Master-In | Data in from transceiver |
-| **CSN** | **GPIO 15** | HSPI Chip Select | Active LOW SPI select |
+| **MISO** | **GPIO 12** | HSPI Master-In | Data in from transceiver. ⚠️ Strapping pin MTDI: if high at reset it selects a 1.8 V flash supply (VDD_SDIO) and a 3.3 V-flash DevKit will not boot; the internal pull-down keeps it 0 while the radio's MISO is idle (ESP32 datasheet v5.3 §3.2) |
+| **CSN** | **GPIO 15** | HSPI Chip Select | Active LOW SPI select. Strapping pin MTDO (UART0 boot log, SDIO timing; default pull-up = 1) |
 | **CE** | **GPIO 16 (RX2)** | Chip Enable | RX/TX active strobe |
 | **Onboard LED** | **GPIO 2** | Status LED | Blue LED heartbeat |
 
@@ -145,12 +145,16 @@ vplay/
 
 ## 🔬 Reverse-Engineering Findings & Breakthroughs
 
-1. **Si24R1 Hardware Registers Verified:**
-   * `CONFIG = 0x08` (`EN_CRC` active in reset), `EN_AA = 0x3F`, `RF_SETUP = 0x0F` (+7dBm, 2Mbps GFSK), `STATUS = 0x0E`.
+1. **Transceiver Registers Read Over SPI:**
+   * `CONFIG = 0x08`, `EN_AA = 0x3F`, `STATUS = 0x0E`, `TX_ADDR = E7:E7:E7:E7:E7` match the reset values in both the nRF24L01+ and Si24R1 datasheets.
+   * `RF_SETUP` reads `0x0F` (2 Mbps, +7 dBm on the Si24R1), but **both datasheets give a reset value of `0x0E`** (2 Mbps; +4 dBm on the Si24R1). Several presets (`rf_sweep`, `sniffer_live`, `promiscuous`, `isolator`, `button_mapper`, `live_exercise`) write `0x0F`, and the radio keeps its registers across ESP32 resets, so the most likely explanation is an earlier preset run. Not yet confirmed with a cold power-on read.
 2. **Frequency Hopping Spread Spectrum (FHSS):**
-   * Controller hops across 2.44–2.46 GHz, with primary carrier activity on **Channel 38 (2.438 GHz)**, **Channel 48 (2.448 GHz)**, and **Channel 58 (2.458 GHz)**.
+   * Carrier activity observed on **Channel 38 (2.438 GHz)**, **Channel 48 (2.448 GHz)**, and **Channel 58 (2.458 GHz)**, i.e. across 2.438–2.458 GHz.
 3. **Airlink Packet Interception Breakthrough:**
-   * Configured 3-byte address width (`SETUP_AW = 0x01`), preamble match `0x55 0x55 0x55`, hardware CRC disabled (`EN_CRC = 0`), and 32-byte payload length — capturing **138 raw wireless frames over the air** on Channel 58.
+   * Configured 3-byte address width (`SETUP_AW = 0x01`), preamble match `0x55 0x55 0x55`, hardware CRC disabled (`EN_CRC = 0`), and 32-byte payload length, capturing **138 raw wireless frames over the air** on Channel 58.
+   * Note: the Si24R1 datasheet (Rev 1.2, `TX_ADDR`) warns that an address whose highest byte is `0xFF`, `0x00`, `0xA5`, `0x5A`, `0xAA` or `0x55` "may lead to receiving failure". This sniffing trick relies on exactly such an address, so expect it to be lossy.
+
+Register and pin facts used by `vplay agent` / `vplay/decode.py` are cross-checked against the sources listed in [datasheets/README.md](./datasheets/README.md#-references-used-by-the-decoder) and against the lab board itself.
 
 ---
 

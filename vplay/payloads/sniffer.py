@@ -26,7 +26,7 @@ def w_reg(r, v):
 
 
 ce.value(0)
-w_reg(0x00, 0x0F)  # PWR_UP, PRIM_RX
+w_reg(0x00, 0x0F)  # PWR_UP, PRIM_RX, EN_CRC, 2-byte CRC
 w_reg(0x01, 0x00)  # Disable Auto-ACK
 w_reg(0x02, 0x01)  # Enable Pipe 0
 w_reg(0x03, 0x03)  # 5-byte address width

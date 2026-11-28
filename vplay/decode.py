@@ -379,6 +379,15 @@ def decode_radio(snap: dict[str, Any], chip: str = DEFAULT_CHIP) -> dict[str, An
 # ================================================================ ESP32 GPIO
 
 STRAPPING_PINS = (0, 2, 5, 12, 15)
+#: What each strapping pin selects at reset (ESP32 Series Datasheet v5.3, section 3).
+STRAPPING_EFFECT = {
+    0: "boot mode with GPIO2 (low = download mode; default pull-up)",
+    2: "boot mode with GPIO0 (download mode needs both low; default pull-down)",
+    5: "SDIO slave timing with MTDO (default pull-up)",
+    12: "MTDI selects the flash supply; high at reset = 1.8 V VDD_SDIO, so a 3.3 V-flash "
+        "board will not boot. Keep it from being driven high during reset (default pull-down)",
+    15: "MTDO controls the UART0 boot log and SDIO slave timing (default pull-up)",
+}
 INPUT_ONLY_PINS = (34, 35, 36, 39)
 LINK_PINS = {1: "U0TXD (USB serial link)", 3: "U0RXD (USB serial link)"}
 GPIO_FUNC = 2  # IO_MUX MCU_SEL value that routes a pad to the GPIO matrix (PIN_FUNC_GPIO)
@@ -494,9 +503,7 @@ def decode_gpio(msg: dict[str, Any], pins: Pins | dict[str, int] | None = None) 
         })
     for pin, role in roles.items():
         if pin in STRAPPING_PINS and role.startswith("radio"):
-            note = " (sets flash voltage at boot: a high level there can stop the board booting)" \
-                if pin == 12 else ""
-            warnings.append(f"GPIO{pin} ({role}) is a strapping pin{note}.")
+            warnings.append(f"GPIO{pin} ({role}) is a strapping pin: {STRAPPING_EFFECT[pin]}.")
         if pin in INPUT_ONLY_PINS and role in ("radio SCK", "radio MOSI", "radio CSN", "radio CE",
                                                "status LED"):
             warnings.append(f"GPIO{pin} is input-only but is configured as {role}.")

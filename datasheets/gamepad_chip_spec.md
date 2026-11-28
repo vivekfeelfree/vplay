@@ -3,6 +3,17 @@
 ## Overview
 This document contains the reverse-engineered hardware architecture and component specifications for the wireless retro gamepad controller identified from the PCB markings in photo `PXL_20261003_061414604.jpg`.
 
+## ✅ Evidence Status (read first)
+
+| Claim | Status |
+| :--- | :--- |
+| Board marking `2.4-NEW-XB-1`, SOP-16 U1, 16 MHz crystal, PCB antenna, 2×AAA | Observed (PCB photo) |
+| Carrier activity on channels 38 / 48 / 58 (2.438–2.458 GHz), consistent with FHSS | Observed (JOURNAL.md, Session 8) |
+| 138 raw frames captured on channel 58 with the radio set to 2 Mbps, CRC off, 3-byte `55 55 55` address | Observed (JOURNAL.md, Session 8). The controller's true data rate and framing are **not** established by this capture |
+| U1 is a BK2461 / XN297L / HS6200 equivalent | Hypothesis, not confirmed (no die/marking identification yet) |
+| "Channels 70–84", "1 Mbps or 250 kbps", 4-byte payload layout below | Hypothesis from typical designs; **contradicted or unconfirmed** by the observations above |
+| Button pads pull to GND when pressed | Hypothesis (typical matrix design), not measured |
+
 ---
 
 ## 🛠️ Board Identification & Component Layout
@@ -27,14 +38,14 @@ Commercial 2.4 GHz retro game controllers with standard SOP-16 integrated chips 
 * **Transmit Power:** Up to +5 dBm
 * **Sensitivity:** -93 dBm @ 250 kbps
 * **Operating Voltage:** 1.9 V – 3.6 V
-* **Datasheet / Product Info Link:** [Beken BK2461 Specification](https://www.bekencorp.com/index.php/products/wireless/24g/bk2461)
+* **Datasheet / Product Info Link (figures above not re-checked against it):** [Beken BK2461 Specification](https://www.bekencorp.com/index.php/products/wireless/24g/bk2461)
 
 ### 2. Panchip XN297L Series (2.4G RF Transceiver + MCU)
 * **Package:** SOP-16 / QFN-20
 * **RF Engine:** 2.4 GHz GFSK (nRF24L01+ protocol subset)
 * **Channels:** 125 software-selectable RF channels (2400 MHz – 2525 MHz)
 * **Framing:** Un-acknowledged 4-byte to 8-byte payload bitmask
-* **Reference Link:** [Panchip XN297L Architecture](https://github.com/nRF24/RF24)
+* **Note:** no XN297L datasheet is bundled here. (The link previously given, `github.com/nRF24/RF24`, is the Arduino library for the nRF24L01+, not Panchip documentation.)
 
 ---
 
@@ -57,9 +68,9 @@ Commercial 2.4 GHz retro game controllers with standard SOP-16 integrated chips 
 
 ## 📡 Radio Protocol & Emulation Parameters
 
-To emulate or sniff this controller using your **ESP32 + SI24R1/nRF24L01+** setup:
+Starting assumptions for emulating or sniffing this controller with the **ESP32 + SI24R1/nRF24L01+** setup. These are **unverified**; see Evidence Status above:
 
-* **Frequency Range:** 2.400 GHz – 2.4835 GHz (Typically centered around Channels 70–84)
+* **Frequency Range:** 2.400 GHz – 2.4835 GHz (typical designs use channels 70–84, but this controller was observed on channels 38 / 48 / 58)
 * **Modulation:** GFSK
 * **Data Rate:** 1 Mbps or 250 kbps
 * **Payload Structure:** 4-Byte Bitmask

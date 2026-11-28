@@ -19,7 +19,8 @@ This directory contains the official technical documentation, PDF datasheets, si
 
 ### 3. 📡 nRF24L01+ / SI24R1 2.4GHz RF Transceiver Specification
 * **Local File:** [nRF24L01P_datasheet.pdf](./nRF24L01P_datasheet.pdf)
-* **Component:** Nordic Semiconductor nRF24L01+ / SI24R1 2.4GHz Transceiver + AT2401C PA/LNA
+* **Si24R1 datasheet (not bundled):** Rev 1.2, 2024-04-03, [LCSC copy (PDF)](https://atta.szlcsc.com/upload/public/pdf/source/20241209/C97540B19D75CBD057FDD7AAE1D2680D.pdf). It is register-compatible with the nRF24L01+ but differs in the RF_PWR table (3 bits, -12 to +7 dBm), in register 0x09 ("RSSI", -60 dBm threshold instead of RPD at -64 dBm) and in `PLL_LOCK` being reserved.
+* **Component:** nRF24L01+-compatible module with PA/LNA, sold as Si24R1. The chip marking and the PA/LNA part (often an AT2401C on such modules) have not been confirmed in this lab; registers alone cannot tell the two transceivers apart.
 
 ### 4. 🎮 Gamepad Controller Chip Specification (`2.4-NEW-XB-1` PCB)
 * **Local File:** [gamepad_chip_spec.md](./gamepad_chip_spec.md)
@@ -41,3 +42,23 @@ This directory contains the official technical documentation, PDF datasheets, si
   │      GPIO 12  ├──────────────►│ MISO               │ (HSPI Master In)
   └───────────────┘               └────────────────────┘
 ```
+
+> ⚠️ GPIO12 (MISO) and GPIO15 (CSN) are ESP32 strapping pins (MTDI / MTDO). MTDI high at reset selects a 1.8 V flash supply, and a 3.3 V-flash DevKit will not boot. Keep the radio's MISO from being driven high during reset (ESP32 Series Datasheet v5.3, §3 Boot Configurations).
+
+---
+
+## 📖 References Used by the Decoder
+
+`vplay/decode.py` and the on-board agent (`vplay/agent/device/vplay_agent.py`) were checked against:
+
+| Fact | Source |
+| :--- | :--- |
+| nRF24L01+ register map, fields and reset values | [nRF24L01P_datasheet.pdf](./nRF24L01P_datasheet.pdf) |
+| Si24R1 RF_PWR table, RSSI threshold, reserved bits, address warning | Si24R1 datasheet Rev 1.2 (link above) |
+| Strapping pins (GPIO0, 2, 5, 12, 15) and MTDI/VDD_SDIO | [esp32_series_datasheet.pdf](./esp32_series_datasheet.pdf) v5.3, §3 |
+| IO_MUX pad offsets, `MCU_SEL`/`FUN_DRV`/`FUN_IE`/`FUN_PU`/`FUN_PD` bits, pad functions | ESP-IDF v5.1 `components/soc/esp32/include/soc/io_mux_reg.h`, `reg_base.h` |
+| GPIO matrix output signal numbers (HSPI 8-11, VSPI 63-68, GPIO 256) | ESP-IDF v5.1 `soc/esp32/include/soc/gpio_sig_map.h` |
+| GPIO_OUT/ENABLE/IN/STRAP and FUNCn_OUT_SEL_CFG offsets | ESP-IDF v5.1 `soc/esp32/include/soc/gpio_reg.h` |
+| RTC-capable pins take pulls from RTC_IO, not IO_MUX | ESP-IDF v5.1 `driver/gpio/gpio.c`, `soc/esp32/rtc_io_periph.c`, `soc_caps.h` |
+| RTC_IO pull bit positions per pin | Mapped on the lab board (toggling each pull and diffing RTC_IO); GPIO12-15 not toggled (radio wired) and inferred from the same TOUCH_PADn layout |
+| `esp32.raw_temperature()` is an unconverted raw value | MicroPython v1.22.2 `ports/esp32/modesp32.c` |
