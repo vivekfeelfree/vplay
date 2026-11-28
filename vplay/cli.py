@@ -17,6 +17,7 @@ Subcommands
 * ``vplay survey analyze F``   re-analyze a saved survey file
 * ``vplay survey quick``       one carrier-detect sweep of channels 0-125
 * ``vplay survey dwell``       time-stamped detections on one or a few channels (burst timing)
+* ``vplay pad watch``          decode the gamepad's packets live; one line per state change
 """
 
 from __future__ import annotations
@@ -112,6 +113,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dw.add_argument("--save", help="Write the raw result (all hits) to this JSON file")
     p_an = survey_sub.add_parser("analyze", help="Analyze a saved survey session file")
     p_an.add_argument("file", help="captures/survey-*.json")
+
+    p_pad = sub.add_parser("pad", help="Gamepad packet tracer (1 Mbps, CRC-checked)")
+    pad_sub = p_pad.add_subparsers(dest="pad_action")
+    p_pw = pad_sub.add_parser("watch", help="Print every change of the gamepad's state bits until Ctrl+C")
+    p_pw.add_argument("--channels", default=None, help="comma list (default: the gamepad's measured channels)")
+    p_pw.add_argument("--promisc", action="store_true", help="00 AA trigger instead of the exact address")
+    p_pw.add_argument("--all", action="store_true", help="print every valid packet, not only changes")
+    p_pw.add_argument("--record", action="store_true", help="record raw frames to captures/rfmon-*.jsonl")
 
     return parser
 
@@ -476,6 +485,66 @@ def cmd_survey(cfg: Config, args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_pad(cfg: Config, args: argparse.Namespace) -> int:
+    """Live gamepad tracer in the terminal (same decoder and button map as the /pad page)."""
+    import queue
+    import time
+
+    from vplay import gamepad
+    from vplay.agent import AgentError
+    from vplay.rfmon import MonitorError, RFMonitor
+
+    chans = [int(c) for c in args.channels.split(",")] if args.channels else None
+    try:
+        with DeviceSession(cfg) as dev:
+            mon = RFMonitor(dev)
+            q = mon.subscribe()
+            cfg_run = mon.start(mode="pkt", channels=chans, exact=not args.promisc, record=args.record,
+                                frame_ms=50)
+            bm = mon.button_map
+            print(f"Listening {cfg_run['rate']} on channels {cfg_run['channels']} "
+                  f"({'exact address' if cfg_run['exact'] else 'promiscuous'}); "
+                  f"{len(bm.buttons)} learned button(s). Ctrl+C to stop.", flush=True)
+            prev = None
+            last_stat = time.monotonic()
+            try:
+                while True:
+                    try:
+                        msg = q.get(timeout=1)
+                    except queue.Empty:
+                        msg = {}
+                    if msg.get("type") == "error":
+                        print(f"❌ {msg.get('msg')}", file=sys.stderr)
+                        return 1
+                    for r in msg.get("packets", []):
+                        if not r["ok"]:
+                            continue
+                        b = r["bits"]
+                        if prev is not None and not (args.all or r["chg"]):
+                            continue
+                        ch = [] if prev is None else [f"{i}:{prev[i]}>{b[i]}" for i in range(gamepad.CRC_START)
+                                                      if i not in (62, 63) and b[i] != prev[i]]
+                        prev = b
+                        btn = "+".join(r.get("btn") or []) or "-"
+                        print(f"{r['t'] / 1000:9.3f}s ch{r['ch']:<3} ctr{r['ctr']} state "
+                              f"{b[150:180]} [{btn}] {' '.join(ch)}", flush=True)
+                    if time.monotonic() - last_stat > 5 and msg.get("pad"):
+                        last_stat = time.monotonic()
+                        p = msg["pad"]
+                        print(f"   · {p['rate_hz']} pkt/s, CRC ok {p['crc_ok_ratio']}, missed {p['counter_skips']}, "
+                              f"by channel {p['by_channel']}", flush=True)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                mon.stop()
+                if mon.record_path:
+                    print(f"recorded: {mon.record_path}")
+    except (MonitorError, AgentError, TransportError) as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     hostinfo.configure_console()
     parser = _build_parser()
@@ -524,6 +593,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_survey(cfg, args)
     if args.subcommand == "agent":
         return cmd_agent(cfg, args)
+    if args.subcommand == "pad":
+        return cmd_pad(cfg, args)
     if args.subcommand == "web":
         from vplay.web import run_web_server
 

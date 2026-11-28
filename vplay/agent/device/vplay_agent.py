@@ -19,7 +19,7 @@ import select
 import sys
 import time
 
-VERSION = "2"  # 2: scan_start / scan_stop for the live RF portal
+VERSION = "3"  # 2: scan_start / scan_stop for the live RF portal; 3: pkt mode (gamepad tracer)
 PREFIX = "@V "
 
 GPIO_BASE = 0x3FF44000
@@ -197,6 +197,121 @@ class Scanner:
         return body
 
 
+PKT_SAVE = SCAN_SAVE + (0x1C, 0x1D)
+
+
+class PacketRx:
+    """Listen-only packet receiver for the gamepad tracer (nothing is transmitted).
+
+    CRC off, no auto-ack, pipe 0 with a caller-given address. Every RX FIFO frame is
+    returned raw; the host checks the gamepad's own CRC (vplay/gamepad.py). With several
+    channels it hunts: it stays on a channel while packets arrive and moves on after
+    `hop_ms` of silence.
+    The gamepad sends each packet ~3 times about 0.85 ms apart; a frame identical to the
+    previous one is counted in "d" instead of being sent (keeps the 115200-baud link light).
+    frame: {"m": "p", "p": [[us since t0, channel index, hex], ...], "x": dropped, "d": dups, "ci": idx}
+    """
+
+    def __init__(self, radio, channels, addr, aw, rf_setup, pw, frame_ms, hop_ms, max_pkts):
+        if not channels or len(channels) > 16:
+            raise ValueError("1-16 channels")
+        for c in channels:
+            if not 0 <= c <= 125:
+                raise ValueError("channels must be 0-125")
+        ab = binascii.unhexlify(addr)
+        if not 0 <= aw <= 3 or len(ab) != (aw + 2 if aw else 2):
+            raise ValueError("addr must have aw+2 bytes (aw 0 = 2 bytes)")
+        if not 1 <= pw <= 32:
+            raise ValueError("pw must be 1-32")
+        self.r = radio
+        self.mode = "pkt"
+        self.channels = list(channels)
+        self.listen_us = 0
+        self.frame_ms = int(frame_ms)
+        self.hop_us = int(hop_ms) * 1000
+        self.max_pkts = int(max_pkts)
+        self.pw = pw
+        self.frames = 0
+        self.saved = {a: radio.read(a)[1][0] for a in PKT_SAVE}
+        self.saved_addr = radio.read(0x0A, 5)[1]
+        self.nop = bytearray(b"\xff")
+        self.st = bytearray(1)
+        self.tpl = bytearray(b"\x61" + b"\xff" * pw)  # R_RX_PAYLOAD
+        self.pb = bytearray(pw + 1)
+        r = radio
+        r.ce(0)
+        r.write(0x00, b"\x03")  # PWR_UP | PRIM_RX, CRC off
+        r.write(0x01, b"\x00")
+        r.write(0x02, b"\x01")
+        r.write(0x1C, b"\x00")
+        r.write(0x1D, b"\x00")
+        r.write(0x03, bytes([aw]))
+        r.write(0x0A, ab)
+        r.write(0x11, bytes([pw]))
+        r.write(0x06, bytes([rf_setup & 0x2F]))
+        self.ci = 0
+        self.last_data = b""
+        self._tune(0)
+        self.last_rx = time.ticks_us()
+
+    def _tune(self, ci):
+        r = self.r
+        r.ce(0)
+        r.write(0x05, bytes([self.channels[ci]]))
+        r.xfer(b"\xe2")
+        r.write(0x07, b"\x70")
+        r.ce(1)
+        self.ci = ci
+
+    def stop(self):
+        r = self.r
+        r.ce(0)
+        r.write(0x0A, self.saved_addr)
+        for a, v in self.saved.items():
+            r.write(a, bytes([v]))
+        r.xfer(b"\xe2")
+        r.write(0x07, b"\x70")
+
+    def frame(self):
+        r = self.r
+        csn, xfer = r.csn, r.spi.write_readinto
+        nop, st, tpl, pb = self.nop, self.st, self.tpl, self.pb
+        tus, tdf = time.ticks_us, time.ticks_diff
+        t0 = tus()
+        end = self.frame_ms * 1000
+        pk = []
+        dropped = 0
+        dups = 0
+        n = len(self.channels)
+        while True:
+            csn(0)
+            xfer(nop, st)
+            csn(1)
+            now = tus()
+            if (st[0] & 0x0E) != 0x0E:  # RX_P_NO != 111: a frame is waiting
+                csn(0)
+                xfer(tpl, pb)
+                csn(1)
+                data = bytes(pb[1:])
+                if data == self.last_data:
+                    dups += 1  # the gamepad repeats each packet ~3x; send it once
+                elif len(pk) < self.max_pkts:
+                    pk.append([tdf(now, t0), self.ci, _hex(data)])
+                else:
+                    dropped += 1
+                self.last_data = data
+                self.last_rx = now
+            elif n > 1 and tdf(now, self.last_rx) >= self.hop_us:
+                self._tune((self.ci + 1) % n)
+                self.last_rx = now
+            if tdf(now, t0) >= end:
+                break
+        body = {"m": "p", "p": pk, "x": dropped, "d": dups, "ci": self.ci, "t0": t0, "dt": tdf(tus(), t0),
+                "f": self.frames}
+        self.frames += 1
+        return body
+
+
 class Agent:
     def __init__(self, pins):
         self.pins = pins
@@ -360,6 +475,13 @@ class Agent:
                 self.scanner.stop()
                 self.scanner = None
             mode = req.get("mode", "sweep")
+            if mode == "pkt":
+                self.scanner = PacketRx(self.radio, req.get("channels") or [37], str(req.get("addr", "")),
+                                        int(req.get("aw", 3)), int(req.get("rf_setup", 0x07)),
+                                        int(req.get("pw", 20)), int(req.get("frame_ms", 100)),
+                                        int(req.get("hop_ms", 50)), int(req.get("max_pkts", 24)))
+                return {"mode": mode, "channels": self.scanner.channels, "listen_us": 0,
+                        "frame_ms": self.scanner.frame_ms, "pw": self.scanner.pw}
             channels = req.get("channels") or list(range(126))
             self.scanner = Scanner(self.radio, mode, channels, int(req.get("listen_us", 170)),
                                    int(req.get("rf_setup", 0x0F)), int(req.get("frame_ms", 100)))

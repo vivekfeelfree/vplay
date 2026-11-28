@@ -18,7 +18,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from vplay import rfintel
+from vplay import gamepad, rfintel
 from vplay.agent import AgentError, AgentSession
 from vplay.device import DeviceSession
 from vplay.survey import RATES
@@ -73,6 +73,19 @@ class RFMonitor:
         self.record_path: Path | None = None
         self.findings: list[dict[str, Any]] = []
         self._last_intel = 0.0
+        # Gamepad packet tracer (pkt mode)
+        self.pad_window: deque[tuple[float, gamepad.Packet]] = deque()
+        self._new_packets: list[dict[str, Any]] = []
+        self.pad_stats = {"frames": 0, "valid": 0, "bad_crc": 0, "partial": 0, "dropped": 0,
+                          "repeats": 0, "counter_skips": 0, "by_channel": {}}
+        self._last_ctr: int | None = None
+        self._last_state: str | None = None
+        self.pad_learning: tuple[str, list[gamepad.Packet]] | None = None
+        self.button_map = gamepad.ButtonMap.load(self.map_path)
+
+    @property
+    def map_path(self) -> Path:
+        return self.capture_dir / "gamepad-map.json"
 
     @property
     def running(self) -> bool:
@@ -81,7 +94,10 @@ class RFMonitor:
     # ----------------------------------------------------------------- control
 
     def start(self, mode: str = "sweep", channels: list[int] | None = None, listen_us: int = 170,
-              rate: str = "2M", frame_ms: int = 100, record: bool = False) -> dict[str, Any]:
+              rate: str = "2M", frame_ms: int = 100, record: bool = False,
+              exact: bool = True, hop_ms: int = 50) -> dict[str, Any]:
+        if mode == "pkt":
+            return self._start_pkt(channels, rate, frame_ms, record, exact, hop_ms)
         if rate not in RATES:
             raise MonitorError(f"rate must be one of {sorted(RATES)}")
         if mode == "sweep":
@@ -118,6 +134,135 @@ class RFMonitor:
             self._pusher.start()
             self._publish({"type": "config", "config": self.cfg})
             return dict(self.cfg)
+
+    def _start_pkt(self, channels: list[int] | None, rate: str, frame_ms: int, record: bool,
+                   exact: bool, hop_ms: int) -> dict[str, Any]:
+        """Gamepad packet tracer: the agent's pkt mode plus the gamepad decoder."""
+        rate = rate if rate in RATES and rate != "2M" else "1M"  # the gamepad is 1 Mbps
+        channels = list(channels or gamepad.DEFAULT_CHANNELS)
+        if not 1 <= len(channels) <= 16:
+            raise MonitorError("give 1-16 channels")
+        if exact:   # radio matches the gamepad's 40-bit word itself
+            addr, aw, pw = gamepad.REGISTER_ADDRESS_HEX, 3, gamepad.EXACT_PW
+        else:       # promiscuous: 00 AA run-in + preamble; host finds the sync word
+            addr, aw, pw = "aa00", 0, 32
+        with self._lock:
+            if self.running:
+                self.stop()
+            self._reset_state()
+            agent = AgentSession(self.device)
+            agent.subscribe(self._on_message)
+            try:
+                hello = agent.start()
+                if str(hello.get("agent")) < "3":
+                    raise MonitorError("on-board agent is too old for packet mode; reinstall")
+                res = agent.command("scan_start", mode="pkt", channels=channels, addr=addr, aw=aw,
+                                    rf_setup=RATES[rate], pw=pw, frame_ms=frame_ms, hop_ms=hop_ms)
+            except Exception:
+                agent.stop()
+                raise
+            self.agent = agent
+            self.cfg = {"mode": "pkt", "channels": res["channels"], "rate": rate, "exact": exact,
+                        "addr": addr, "aw": aw, "pw": pw, "hop_ms": hop_ms, "frame_ms": res["frame_ms"],
+                        "listen_us": 0, "board_uid": hello.get("uid"), "started": _now()}
+            self._running.set()
+            if record:
+                self.record(True)
+            self._pusher = threading.Thread(target=self._push_loop, name="rfmon-push", daemon=True)
+            self._pusher.start()
+            self._publish({"type": "config", "config": self.cfg, "map": self.button_map.to_dict()})
+            return dict(self.cfg)
+
+    # ------------------------------------------------------------ gamepad map
+
+    def pad_learn(self, action: str, name: str = "") -> dict[str, Any]:
+        """start NAME: collect packets ("idle" = nothing pressed, else hold that button);
+        stop: learn from what was collected and save; cancel; clear: forget the map;
+        forget NAME: drop one button."""
+        with self._lock:
+            bm = self.button_map
+            if action == "start":
+                name = name.strip()
+                if not name:
+                    raise MonitorError("give a name: idle, or the button you will hold")
+                self.pad_learning = (name, [])
+                return {"learning": name}
+            if action == "cancel":
+                self.pad_learning = None
+                return {"learning": None}
+            if action == "stop":
+                if self.pad_learning is None:
+                    raise MonitorError("learning was not started")
+                name, pk = self.pad_learning
+                self.pad_learning = None
+                try:
+                    res = bm.learn_idle(pk) if name.lower() == "idle" else bm.learn_button(name, pk)
+                except ValueError as exc:
+                    raise MonitorError(str(exc)) from exc
+            elif action == "clear":
+                self.button_map = bm = gamepad.ButtonMap()
+                res = {"cleared": True}
+            elif action == "forget":
+                bm.buttons.pop(name, None)
+                res = {"forgot": name}
+            else:
+                raise MonitorError("action must be start, stop, cancel, clear or forget")
+            bm.notes["updated"] = _now()
+            bm.save(self.map_path)
+            self._write_record({"type": "map", "action": action, "name": name, "result": res})
+            self._publish({"type": "map", "map": bm.to_dict(), "result": res,
+                           "overlaps": bm.overlaps()})
+            return {"result": res, "map": bm.to_dict(), "overlaps": bm.overlaps()}
+
+    def pad_info(self) -> dict[str, Any]:
+        st = dict(self.pad_stats)
+        n = st["valid"] + st["bad_crc"]
+        st["crc_ok_ratio"] = round(st["valid"] / n, 3) if n else None
+        span = (self.pad_window[-1][0] - self.pad_window[0][0]) / 1000 if len(self.pad_window) > 1 else 0
+        st["rate_hz"] = round(len(self.pad_window) / span, 1) if span else None
+        st["learning"] = self.pad_learning[0] if self.pad_learning else None
+        st["learning_packets"] = len(self.pad_learning[1]) if self.pad_learning else 0
+        return st
+
+    def _ingest_packets(self, msg: dict[str, Any], t_ms: float) -> None:
+        cfg = self.cfg or {}
+        chans = cfg.get("channels", [])
+        exact = cfg.get("exact", True)
+        st = self.pad_stats
+        st["dropped"] += int(msg.get("x", 0))
+        st["repeats"] += int(msg.get("d", 0))
+        for t_us, ci, hx in msg.get("p", []):
+            st["frames"] += 1
+            ch = chans[ci] if 0 <= ci < len(chans) else None
+            pkt = gamepad.decode_frame(hx, exact=exact, t_us=int(t_us), channel=ch)
+            if pkt is None:
+                st["partial"] += 1
+                continue
+            if not pkt.valid:
+                st["bad_crc"] += 1
+                self._new_packets.append({"t": round(t_ms + t_us / 1000, 3), "ch": ch, "ok": False,
+                                          "bits": pkt.bits, "ctr": pkt.counter})
+                continue
+            st["valid"] += 1
+            key = str(ch)
+            st["by_channel"][key] = st["by_channel"].get(key, 0) + 1
+            # The counter counts DOWN by one per transmission; the same value again is a
+            # repeat copy of the same transmission (measured 2026-11-29).
+            if self._last_ctr is not None and pkt.counter not in (self._last_ctr, (self._last_ctr - 1) % 4):
+                st["counter_skips"] += 1
+            self._last_ctr = pkt.counter
+            tt = t_ms + t_us / 1000
+            self.pad_window.append((tt, pkt))
+            while self.pad_window and tt - self.pad_window[0][0] > 5000:
+                self.pad_window.popleft()
+            if self.pad_learning is not None:
+                self.pad_learning[1].append(pkt)
+            state = pkt.bits[:gamepad.COUNTER[0]] + pkt.bits[gamepad.COUNTER[1]:gamepad.CRC_START]
+            changed = state != self._last_state
+            self._last_state = state
+            self._new_packets.append({"t": round(tt, 3), "ch": ch, "ok": True, "bits": pkt.bits,
+                                      "ctr": pkt.counter, "chg": changed,
+                                      "btn": self.button_map.pressed(pkt)})
 
     def stop(self) -> None:
         with self._lock:
@@ -204,7 +349,9 @@ class RFMonitor:
                     "recording": str(self.record_path) if self.record_file else None,
                     "baseline": self.baseline_info(),
                     "presence": self.presence() if (self.cfg or {}).get("mode") == "sweep" else None,
-                    "bands": rfintel.GAMEPAD_BANDS}
+                    "bands": rfintel.GAMEPAD_BANDS,
+                    "pad": self.pad_info() if (self.cfg or {}).get("mode") == "pkt" else None,
+                    "map": self.button_map.to_dict()}
 
     # ----------------------------------------------------------- frame intake
 
@@ -240,7 +387,9 @@ class RFMonitor:
         t_ms = self._now_ms()
         chans = cfg.get("channels", list(range(rfintel.N_CHANNELS)))
         self._write_record({"type": "frame", "t_ms": round(t_ms, 3), "frame": msg})
-        if msg.get("m") == "s":
+        if msg.get("m") == "p":
+            self._ingest_packets(msg, t_ms)
+        elif msg.get("m") == "s":
             bits = int(msg["b"], 16)
             hit = [chans[i] for i in range(len(chans)) if bits >> i & 1]
             self.sweeps.append((t_ms, hit))
@@ -307,6 +456,10 @@ class RFMonitor:
             if self._new_events:
                 upd["events"] = self._new_events
                 self._new_events = []
+            if cfg.get("mode") == "pkt" and self.frames:
+                upd["packets"] = self._new_packets
+                self._new_packets = []
+                upd["pad"] = self.pad_info()
             now = time.monotonic()
             if now - self._last_intel >= INTEL_INTERVAL_S:
                 self._last_intel = now
@@ -327,6 +480,9 @@ class RFMonitor:
 
     def _intel(self) -> dict[str, Any]:
         cfg = self.cfg or {}
+        if cfg.get("mode") == "pkt":
+            pk = [p for _, p in self.pad_window]
+            return {"varying": gamepad.varying_bits(pk), "window_packets": len(pk)}
         if cfg.get("mode") == "sweep":
             live = rfintel.SweepWindow.empty()
             for _, hit in self.sweeps:

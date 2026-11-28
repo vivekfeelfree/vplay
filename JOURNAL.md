@@ -221,3 +221,13 @@
   - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).
   - The controller's true data rate and framing (the 2 Mbps capture does not establish it).
+
+### 2026-11-29 | Session 11: Packets decoded (1 Mbps, sync word, CRC-16) and the live gamepad tracer
+* **Why every earlier capture failed (measured):** the `55 55` promiscuous address matches the demodulator's own idle noise (`0101…`). The 3-deep RX FIFO stayed full of noise frames (~1000/s), so real packets were dropped. Every 2 Mbps frame, including RPD=1 ones, had the run-length statistics of pure noise (~68% single-bit runs). The controller is **not** 2 Mbps.
+* **Clue at 2M:** with a `00 00 AA` trigger, three ch-37 frames up to 950 ms apart carried the same symbol run once read as sample pairs, the signature of 1 Mbps data sampled at 2M.
+* **1 Mbps, trigger `00 AA` (run-in + preamble), ch 37:** 113 of 155 frames held the same packet at the same offset (`captures/pkt2-20261129-000036-probe1m-0.json`).
+  - Layout (bit 0 = first bit after the 0xAA preamble): bits 0-39 a fixed word **`84 53 BF C9 B1`**; bits 62-63 a 2-bit counter that **counts down**; bits ~157-179 a few varying values (state); bits 180-195 **CRC-16 poly 0x1021, MSB first**. The polynomial was found by testing all 65,536 polynomials on packet-pair XORs; only 0x1021 fit. With init 0 over bits 0-179, `crc ^ bits[180:196] == 0x9F9A` on 137 of 162 packets (the rest have bit errors).
+  - Each packet is sent ~3 times about 0.85 ms apart, then the next one ~15 ms later. Bits 177-178 follow the counter.
+* **Native lock:** with `84 53 BF C9 B1` as the radio's own 5-byte RX address (register order `b1c9bf5384`, 1 Mbps, CRC off), the radio receives only real packets: 0 noise frames, ~86 CRC-valid packets/s on one channel, 12 counter gaps in 660 (~98% of transmissions decoded). It follows the controller between ch 37 and 57 by hunting.
+* **Tooling:** agent v3 `scan_start mode=pkt` (board drops repeat copies), `vplay/gamepad.py` (decoder, CRC, ButtonMap learning), `RFMonitor` pkt mode, `/pad` live tracer page (bit grid, change log, learned gamepad view), `vplay pad watch`. Tests: `tests/test_gamepad.py`, using real frames.
+* **Not yet established:** which bits belong to which button. Do the idle and per-button learning on `/pad` (saved to `captures/gamepad-map.json`). Also still unknown: whether the varying state bits seen so far were button presses, and the CRC's own init/coverage (the 0x9F9A form validates without it).

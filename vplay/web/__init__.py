@@ -119,7 +119,8 @@ def make_handler(session: DeviceSession, monitor: RFMonitor | None = None):
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            pages = {"/rf": "rf_simple.html", "/rf/advanced": "rf.html", "/rf.html": "rf.html"}
+            pages = {"/rf": "rf_simple.html", "/rf/advanced": "rf.html", "/rf.html": "rf.html",
+                     "/pad": "pad.html"}
             if parsed.path in pages:
                 body = (_STATIC_DIR / pages[parsed.path]).read_bytes()
                 self.send_response(200)
@@ -193,12 +194,16 @@ def make_handler(session: DeviceSession, monitor: RFMonitor | None = None):
                             listen_us=int(data.get("listen_us", 170)),
                             rate=str(data.get("rate", "2M")),
                             frame_ms=int(data.get("frame_ms", 100)),
-                            record=bool(data.get("record", False)))
+                            record=bool(data.get("record", False)),
+                            exact=bool(data.get("exact", True)),
+                            hop_ms=int(data.get("hop_ms", 50)))
                     elif action == "stop":
                         monitor.stop()
                         res = None
                     elif action == "baseline":
                         res = monitor.learn_baseline(str(data.get("action", "")))
+                    elif action == "pad":
+                        res = monitor.pad_learn(str(data.get("action", "")), str(data.get("name", "")))
                     elif action == "record":
                         res = {"file": monitor.record(bool(data.get("on")))}
                     else:
@@ -244,6 +249,7 @@ def run_web_server(config: Config | None = None) -> int:
         print(f"   Host OS : {hostinfo.HOST.value}", flush=True)
         print(f"   URL     : http://{display_host}:{port}", flush=True)
         print(f"   RF live : http://{display_host}:{port}/rf", flush=True)
+        print(f"   Gamepad : http://{display_host}:{port}/pad", flush=True)
         print("==================================================", flush=True)
         try:
             httpd.serve_forever()

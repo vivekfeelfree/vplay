@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vplay · Gamepad tracer</title>
+<style>
+  :root {
+    --bg: #0b0d17; --panel: rgba(22, 27, 44, 0.85); --border: rgba(255, 255, 255, 0.08);
+    --text: #f1f5f9; --muted: #94a3b8; --cyan: #00f2fe; --blue: #4facfe; --green: #10b981;
+    --amber: #f59e0b; --red: #f43f5e; --violet: #a78bfa; --idle: #475569;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: linear-gradient(135deg, #0b0d17 0%, #151828 55%, #080911 100%);
+         color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; min-height: 100vh; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 16px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  h1 { margin: 0; font-size: 1.2rem; font-weight: 650; }
+  header nav { margin-left: auto; display: flex; gap: 14px; font-size: 13px; }
+  header a { color: var(--muted); }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+  .card h2 { margin: 0 0 12px; font-size: .78rem; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+  button { background: #1b2238; color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+           padding: 8px 14px; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+  button.primary { background: linear-gradient(90deg, var(--cyan), var(--blue)); color: #0b0d17; border: 0; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text] { background: #05060c; color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+                     padding: 7px 10px; font: 13px var(--mono); }
+  .muted { color: var(--muted); font-size: 13px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .grid2 { display: grid; grid-template-columns: 380px 1fr; gap: 16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .chip { font: 12px var(--mono); padding: 4px 10px; border-radius: 999px; background: #05060c; border: 1px solid var(--border); color: var(--muted); }
+  .chip b { color: var(--text); font-weight: 600; }
+  .chip.good b { color: var(--green); } .chip.warn b { color: var(--amber); } .chip.bad b { color: var(--red); }
+  .state { font-size: 1.5rem; font-weight: 750; letter-spacing: .4px; }
+  .state.on { color: var(--green); } .state.hunt { color: var(--amber); } .state.off { color: var(--idle); }
+
+  /* gamepad */
+  svg.pad { width: 100%; height: auto; display: block; }
+  .pb { fill: #1e2640; stroke: #3b4668; stroke-width: 2; transition: fill .05s; }
+  .pb.unmapped { stroke-dasharray: 4 3; }
+  .pb.on { fill: var(--green); stroke: #a7f3d0; }
+  .pl { fill: var(--muted); font: 600 13px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  #pressed { font: 600 15px var(--mono); min-height: 24px; margin-top: 6px; }
+
+  /* learn */
+  .names { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+  .names button { padding: 5px 10px; font-size: 12px; }
+  .names button.done { border-color: var(--green); color: #a7f3d0; }
+  #learnMsg { font: 13px var(--mono); min-height: 40px; white-space: pre-wrap; }
+  progress { width: 160px; height: 8px; accent-color: var(--green); }
+
+  /* tracer */
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font: 11px var(--mono); color: var(--muted); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .scroll { overflow-x: auto; }
+  canvas { display: block; background: #05060c; border-radius: 6px; image-rendering: pixelated; }
+  #tip { font: 12px var(--mono); color: var(--muted); min-height: 18px; margin-top: 6px; }
+
+  /* log */
+  #log { font: 12px var(--mono); max-height: 260px; overflow-y: auto; background: #05060c; border-radius: 8px; padding: 8px 10px; }
+  #log div { padding: 1px 0; border-bottom: 1px solid rgba(255,255,255,.03); }
+  #log .t { color: var(--muted); } #log .b { color: var(--green); } #log .x { color: var(--amber); }
+  #err { color: #fecdd3; font-size: 13px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Gamepad tracer</h1>
+    <nav><a href="/rf">Detector</a><a href="/rf/advanced">Waterfall</a><a href="/">Control center</a></nav>
+  </header>
+
+  <section class="card">
+    <div class="row">
+      <div>
+        <div class="state off" id="state">NOT LISTENING</div>
+        <div class="muted" id="stateSub">Decodes the gamepad's own packets (1 Mbps, address 84 53 BF C9 B1, CRC-16 checked).</div>
+      </div>
+      <div class="row" style="margin-left:auto">
+        <label class="muted">channels <input type="text" id="chans" size="26" value="37,13,58,14,38,57,12,36,59"></label>
+        <label class="muted" title="Off = promiscuous 00 AA trigger; the host searches for the sync word (noisier)">
+          <input type="checkbox" id="exact" checked> exact address</label>
+        <label class="muted"><input type="checkbox" id="rec"> record</label>
+        <button class="primary" id="go">Start</button>
+      </div>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div id="err"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Controller</h2>
+      <svg class="pad" viewBox="0 0 380 200" id="padSvg">
+        <rect x="6" y="20" width="368" height="170" rx="80" fill="#121729" stroke="#2a3352" stroke-width="2"/>
+        <rect class="pb" data-b="L" x="40" y="4" width="80" height="22" rx="10"/><text class="pl" x="80" y="15">L</text>
+        <rect class="pb" data-b="R" x="260" y="4" width="80" height="22" rx="10"/><text class="pl" x="300" y="15">R</text>
+        <rect class="pb" data-b="UP" x="76" y="62" width="30" height="34" rx="5"/><text class="pl" x="91" y="79">▲</text>
+        <rect class="pb" data-b="DOWN" x="76" y="126" width="30" height="34" rx="5"/><text class="pl" x="91" y="143">▼</text>
+        <rect class="pb" data-b="LEFT" x="42" y="96" width="34" height="30" rx="5"/><text class="pl" x="59" y="111">◀</text>
+        <rect class="pb" data-b="RIGHT" x="106" y="96" width="34" height="30" rx="5"/><text class="pl" x="123" y="111">▶</text>
+        <rect x="76" y="96" width="30" height="30" fill="#1e2640"/>
+        <rect class="pb" data-b="SELECT" x="150" y="118" width="36" height="14" rx="7"/><text class="pl" x="168" y="146" style="font-size:10px">SELECT</text>
+        <rect class="pb" data-b="START" x="196" y="118" width="36" height="14" rx="7"/><text class="pl" x="214" y="146" style="font-size:10px">START</text>
+        <circle class="pb" data-b="X" cx="296" cy="72" r="19"/><text class="pl" x="296" y="72">X</text>
+        <circle class="pb" data-b="Y" cx="258" cy="110" r="19"/><text class="pl" x="258" y="110">Y</text>
+        <circle class="pb" data-b="A" cx="334" cy="110" r="19"/><text class="pl" x="334" y="110">A</text>
+        <circle class="pb" data-b="B" cx="296" cy="148" r="19"/><text class="pl" x="296" y="148">B</text>
+      </svg>
+      <div id="pressed" class="muted">—</div>
+      <div class="muted" id="mapNote"></div>
+    </section>
+
+    <section class="card">
+      <h2>Learn the buttons</h2>
+      <div class="muted">Step 1: hands off the controller and press <b>Learn idle</b>. Step 2: for each button,
+        click its name, then <b>hold that one button</b> until the bar fills (2.5 s). Each result lists the
+        exact packet bits that button sets. Dashed buttons are not learned yet.</div>
+      <div class="names" id="names"></div>
+      <div class="row">
+        <input type="text" id="custom" placeholder="other name" size="12">
+        <button id="learnCustom">Learn</button>
+        <progress id="prog" max="100" value="0" class="hidden"></progress>
+        <button id="clearMap" style="margin-left:auto">Clear map</button>
+      </div>
+      <div id="learnMsg" class="muted"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Bit tracer: one row per packet, newest on top, every bit of the 196-bit packet</h2>
+    <div class="legend">
+      <span><i style="background:#4facfe"></i>address 0-39</span>
+      <span><i style="background:#334155"></i>fixed</span>
+      <span><i style="background:#a78bfa"></i>counter 62-63</span>
+      <span><i style="background:#10b981"></i>state 150-179</span>
+      <span><i style="background:#f59e0b"></i>CRC 180-195</span>
+      <span><i style="background:#e2e8f0"></i>bit = 1</span>
+      <span><i style="background:#f43f5e"></i>differs from idle</span>
+      <span><i style="background:#7f1d1d"></i>row: CRC failed</span>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button id="pause">Pause</button>
+      <label class="muted"><input type="checkbox" id="onlyChg"> only rows where the state changed</label>
+      <label class="muted"><input type="checkbox" id="showBad"> show CRC-failed rows</label>
+    </div>
+    <div class="scroll"><canvas id="cv"></canvas></div>
+    <div id="tip">Hover a bit for its position, field and value.</div>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Change log: every change to the non-counter, non-CRC bits</h2>
+      <button id="export" style="margin-left:auto">Export JSON</button><button id="clearLog">Clear</button></div>
+    <div id="log" style="margin-top:10px"></div>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NB = 196, CELL = 5, ROWS = 110, HEAD = 10;
+const FIELDS = [[0,40,"address","#4facfe"],[40,62,"fixed","#334155"],[62,64,"counter","#a78bfa"],
+                [64,150,"fixed","#334155"],[150,180,"state","#10b981"],[180,196,"crc","#f59e0b"]];
+const NAMES = ["UP","DOWN","LEFT","RIGHT","A","B","X","Y","SELECT","START","L","R"];
+let running = false, paused = false, map = {idle:"", buttons:{}, idle_varying:[]}, rows = [], log = [];
+let lastState = null, t0wall = null;
+
+const cv = $("cv"), ctx = cv.getContext("2d");
+cv.width = NB * CELL; cv.height = HEAD + ROWS * CELL;
+cv.style.width = cv.width + "px"; cv.style.height = cv.height + "px";
+
+function fieldOf(i) { for (const f of FIELDS) if (i >= f[0] && i < f[1]) return f; return FIELDS[0]; }
+function ref() { return map.idle || (rows.find(r => r.ok) || {}).bits || ""; }
+function stateKey(b) { return b.slice(0, 62) + b.slice(64, 180); }
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (!j.success) throw new Error(j.error || "request failed");
+  return j;
+}
+function setErr(m) { $("err").textContent = m || ""; }
+
+// ---------------------------------------------------------------- tracer
+function draw() {
+  ctx.fillStyle = "#05060c"; ctx.fillRect(0, 0, cv.width, cv.height);
+  for (const [a, b, , c] of FIELDS) { ctx.fillStyle = c; ctx.fillRect(a * CELL, 0, (b - a) * CELL - 1, HEAD - 3); }
+  const R = ref();
+  let y = HEAD;
+  const show = rows.filter(r => ($("showBad").checked || r.ok) && (!$("onlyChg").checked || r.chg));
+  for (let k = show.length - 1; k >= 0 && y < cv.height; k--, y += CELL) {
+    const r = show[k], b = r.bits;
+    if (!r.ok) { ctx.fillStyle = "#3b0d14"; ctx.fillRect(0, y, cv.width, CELL); }
+    for (let i = 0; i < NB; i++) {
+      const one = b[i] === "1", diff = R && i < 180 && (i < 62 || i > 63) && b[i] !== R[i];
+      if (diff) ctx.fillStyle = one ? "#fb7185" : "#9f1239";
+      else if (one) ctx.fillStyle = i >= 180 ? "#b45309" : (i >= 62 && i < 64) ? "#7c3aed" : "#cbd5e1";
+      else continue;
+      ctx.fillRect(i * CELL, y, CELL - 1, CELL - 1);
+    }
+  }
+}
+cv.addEventListener("mousemove", (e) => {
+  const rc = cv.getBoundingClientRect(), i = Math.floor((e.clientX - rc.left) / CELL);
+  const k = Math.floor((e.clientY - rc.top - HEAD) / CELL);
+  if (i < 0 || i >= NB) return;
+  const show = rows.filter(r => ($("showBad").checked || r.ok) && (!$("onlyChg").checked || r.chg));
+  const r = show[show.length - 1 - k], f = fieldOf(i), R = ref();
+  let s = `bit ${i} · ${f[2]} · byte ${Math.floor(i / 8)} (on-air, after 0xAA)`;
+  if (r) s += ` · value ${r.bits[i]} · ch ${r.ch} · ctr ${r.ctr} · t ${(r.t / 1000).toFixed(3)} s` +
+              (R ? (r.bits[i] !== R[i] ? " · DIFFERS from idle" : " · same as idle") : "");
+  const owners = Object.entries(map.buttons || {}).filter(([, bits]) => String(i) in bits).map(([n]) => n);
+  if (owners.length) s += ` · used by ${owners.join(", ")}`;
+  $("tip").textContent = s;
+});
+
+// ---------------------------------------------------------------- gamepad
+function showPad(pressed) {
+  document.querySelectorAll(".pb").forEach((el) => {
+    const n = el.dataset.b;
+    el.classList.toggle("on", pressed.includes(n));
+    el.classList.toggle("unmapped", !(map.buttons || {})[n]);
+  });
+  $("pressed").textContent = pressed.length ? pressed.join(" + ") : "—";
+  $("pressed").className = pressed.length ? "" : "muted";
+}
+function showMap() {
+  const n = Object.keys(map.buttons || {}).length;
+  $("mapNote").textContent = map.idle ? `${n} button(s) learned · ${(map.idle_varying || []).length} bit(s) vary while idle (ignored)`
+                                      : "No idle reference yet: learn idle first.";
+  const box = $("names"); box.innerHTML = "";
+  for (const nm of ["idle", ...NAMES, ...Object.keys(map.buttons || {}).filter(x => !NAMES.includes(x))]) {
+    const b = document.createElement("button");
+    b.textContent = nm === "idle" ? "Learn idle" : nm;
+    if ((nm === "idle" && map.idle) || (map.buttons || {})[nm]) b.classList.add("done");
+    b.onclick = () => learn(nm);
+    box.appendChild(b);
+  }
+  showPad([]);
+}
+
+let learning = false;
+async function learn(name) {
+  if (!running) { $("learnMsg").textContent = "Start listening first."; return; }
+  if (learning) return;
+  learning = true; setErr("");
+  $("learnMsg").textContent = name === "idle" ? "Hands off the controller…" : `Hold ${name} now (only ${name})…`;
+  const p = $("prog"); p.classList.remove("hidden"); p.value = 0;
+  try {
+    await post("/api/rf/pad", {action: "start", name});
+    const t = Date.now(), D = 2500;
+    await new Promise((res) => { const iv = setInterval(() => { p.value = Math.min(100, (Date.now() - t) / D * 100);
+      if (Date.now() - t >= D) { clearInterval(iv); res(); } }, 50); });
+    const j = await post("/api/rf/pad", {action: "stop"});
+    const r = j.result.result;
+    map = j.result.map;
+    if (name === "idle") $("learnMsg").textContent = `Idle learned from ${r.packets} packets. Bits that vary while idle: ${r.varying.join(", ") || "none"}.`;
+    else {
+      const bits = Object.entries(r.bits).map(([i, v]) => `${i}=${v}`).join(" ");
+      let msg = `${name}: ${r.packets} packets → bits ${bits}`;
+      for (const [a, b, c] of j.result.overlaps || []) msg += `\n⚠ ${a} and ${b} share bits ${c.join(",")}`;
+      $("learnMsg").textContent = msg;
+    }
+    showMap();
+  } catch (e) {
+    $("learnMsg").textContent = "✗ " + e.message;
+    try { await post("/api/rf/pad", {action: "cancel"}); } catch (_) {}
+  } finally { learning = false; p.classList.add("hidden"); }
+}
+$("learnCustom").onclick = () => { const n = $("custom").value.trim().toUpperCase(); if (n) learn(n); };
+$("clearMap").onclick = async () => { try { map = (await post("/api/rf/pad", {action: "clear"})).result.map; showMap(); } catch (e) { setErr(e.message); } };
+
+// ---------------------------------------------------------------- change log
+function addLog(r, prev) {
+  const ch = [];
+  for (let i = 0; i < 180; i++) if (i !== 62 && i !== 63 && r.bits[i] !== prev[i]) ch.push(`${i}:${prev[i]}→${r.bits[i]}`);
+  const e = {t_ms: r.t, ch: r.ch, ctr: r.ctr, changes: ch, pressed: r.btn || [], bits: r.bits};
+  log.push(e); if (log.length > 2000) log.shift();
+  const d = document.createElement("div");
+  d.innerHTML = `<span class="t">${(r.t / 1000).toFixed(3)} s ch${r.ch}</span> <span class="x">${ch.join(" ")}</span>` +
+                (e.pressed.length ? ` <span class="b">[${e.pressed.join("+")}]</span>` : "");
+  const L = $("log"); L.prepend(d); while (L.childNodes.length > 300) L.removeChild(L.lastChild);
+}
+$("clearLog").onclick = () => { log = []; $("log").innerHTML = ""; };
+$("export").onclick = () => {
+  const blob = new Blob([JSON.stringify({exported: new Date().toISOString(), map, changes: log}, null, 1)], {type: "application/json"});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "gamepad-trace.json"; a.click();
+};
+
+// ---------------------------------------------------------------- status
+function chips(pad, cfg) {
+  if (!pad) { $("chips").innerHTML = ""; return; }
+  const c = (cls, k, v) => `<span class="chip ${cls}">${k} <b>${v}</b></span>`;
+  const ok = pad.crc_ok_ratio;
+  const ch = Object.entries(pad.by_channel || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join(" ");
+  $("chips").innerHTML = c("", "packets/s", pad.rate_hz ?? "—") +
+    c(ok == null ? "" : ok > .95 ? "good" : ok > .8 ? "warn" : "bad", "CRC ok", ok == null ? "—" : (ok * 100).toFixed(1) + "%") +
+    c("", "valid", pad.valid) + c(pad.bad_crc ? "warn" : "", "bad CRC", pad.bad_crc) +
+    c(pad.counter_skips ? "warn" : "", "missed packets", pad.counter_skips) + c("", "repeat copies", pad.repeats) +
+    c(pad.dropped ? "warn" : "", "dropped", pad.dropped) + c("", "by channel", ch || "—") +
+    (cfg ? c("", "mode", (cfg.exact ? "exact " : "promiscuous ") + cfg.rate) : "");
+}
+let lastPktWall = 0;
+function setState() {
+  const el = $("state");
+  if (!running) { el.textContent = "NOT LISTENING"; el.className = "state off"; return; }
+  const age = Date.now() - lastPktWall;
+  if (lastPktWall && age < 500) { el.textContent = "RECEIVING"; el.className = "state on";
+    $("stateSub").textContent = "Live packets with a valid CRC. Press buttons and watch the red columns."; }
+  else { el.textContent = "SEARCHING"; el.className = "state hunt";
+    $("stateSub").textContent = "No valid packet in the last 0.5 s: hopping channels. Wake the controller (press a button)."; }
+}
+setInterval(setState, 250);
+
+function onUpdate(u) {
+  if (u.pad) chips(u.pad, curCfg);
+  for (const r of u.packets || []) {
+    if (r.ok) {
+      lastPktWall = Date.now();
+      const key = stateKey(r.bits);
+      if (lastState !== null && key !== lastState) addLog(r, prevBits);
+      if (lastState === null || key !== lastState) { lastState = key; prevBits = r.bits; }
+      showPad(r.btn || []);
+    }
+    if (!paused) { rows.push(r); if (rows.length > 600) rows.shift(); }
+  }
+  if (!paused && (u.packets || []).length) draw();
+}
+let prevBits = "", curCfg = null;
+
+function setRunning(on) {
+  running = on; $("go").textContent = on ? "Stop" : "Start"; $("go").className = on ? "" : "primary"; setState();
+}
+$("go").onclick = async () => {
+  setErr("");
+  try {
+    if (running) { await post("/api/rf/stop"); setRunning(false); return; }
+    const chans = $("chans").value.split(/[ ,]+/).filter(Boolean).map(Number);
+    const j = await post("/api/rf/start", {mode: "pkt", channels: chans, rate: "1M", exact: $("exact").checked,
+                                            record: $("rec").checked, frame_ms: 50, hop_ms: 50});
+    curCfg = j.result; rows = []; lastState = null; draw(); setRunning(true);
+  } catch (e) { setErr(e.message); }
+};
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; if (!paused) draw(); };
+$("onlyChg").onchange = draw; $("showBad").onchange = draw;
+
+function connect() {
+  const es = new EventSource("/api/rf/events");
+  es.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "update") onUpdate(m);
+    else if (m.type === "config") { curCfg = m.config; if (m.map) { map = m.map; showMap(); } setRunning(m.config.mode === "pkt"); }
+    else if (m.type === "map") { map = m.map; showMap(); }
+    else if (m.type === "stopped") setRunning(false);
+    else if (m.type === "error") { setErr(m.msg); setRunning(false); }
+    else if (m.type === "log") setErr(m.msg);
+  };
+}
+fetch("/api/rf/status").then((r) => r.json()).then((st) => {
+  if (st.map) map = st.map;
+  showMap(); draw();
+  if (st.running && st.config && st.config.mode === "pkt") { curCfg = st.config; setRunning(true); chips(st.pad, st.config); }
+  else if (st.running) setErr("The RF monitor is running in another mode (see /rf). Stop it there or press Start here to switch.");
+  connect();
+});
+</script>
+</body>
+</html>
