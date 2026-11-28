@@ -23,7 +23,8 @@ from vplay.transport import Transport
 
 # --------------------------------------------------------------- fake radio
 
-# Si24R1 power-on values as read on the lab board (JOURNAL.md, session 3).
+# Datasheet resets, except RF_SETUP: the lab board reads 0x0F (+7 dBm) where both
+# datasheets give 0x0E, so something raised the power after the radio powered up.
 RESET = {r.addr: bytes.fromhex(r.reset) for r in decode.REGISTERS}
 RESET[0x06] = b"\x0f"
 
@@ -88,7 +89,8 @@ def test_decode_reset_values():
     assert pipes[0]["enabled"] and pipes[1]["enabled"] and not pipes[2]["enabled"]
     assert pipes[2]["address"] == "C2:C2:C2:C2:C3"
     assert out["warnings"] == []
-    assert not any(r["changed"] for r in out["registers"] if r["name"] != "RF_SETUP")
+    assert [r["name"] for r in out["registers"] if r["changed"]] == ["RF_SETUP"]
+    assert out["summary"]["carrier_threshold_dbm"] == -60
     nrf = decode.decode_radio(_snapshot(FakeRadioRegs()), chip="nrf24l01p")
     assert nrf["summary"]["power"] == "0 dBm"
 
@@ -433,3 +435,12 @@ def test_rtc_pin_pulls_come_from_rtc_io():
            "osel": [256] * 4, "rtc": rtc}
     rows = {r["pin"]: r["pull"] for r in decode.decode_gpio(msg)["pins"]}
     assert rows == {4: "up", 32: "down", 33: None, 17: "up"}
+
+
+def test_dynamic_payload_needs_feature_and_auto_ack():
+    regs = FakeRadioRegs()
+    regs.regs[0x1D][:] = b"\x04"  # EN_DPL
+    regs.regs[0x1C][:] = b"\x03"  # DPL_P0, DPL_P1
+    regs.regs[0x01][:] = b"\x01"  # auto-ack on pipe 0 only
+    pipes = decode.decode_radio(_snapshot(regs))["pipes"]
+    assert (pipes[0]["dynamic"], pipes[1]["dynamic"]) == (True, False)

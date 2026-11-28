@@ -99,7 +99,7 @@ REGISTERS: tuple[Register, ...] = (
     Register(0x06, "RF_SETUP", "Data rate and output power", "0E", fields=(
         _flag("CONT_WAVE", 7, "Continuous carrier transmit (test mode)"),
         _flag("RF_DR_LOW", 5, "250 kbps (overrides RF_DR_HIGH)"),
-        _flag("PLL_LOCK", 4, "Force PLL lock (test only)"),
+        _flag("PLL_LOCK", 4, "Force PLL lock (test only; Si24R1: reserved, must be 0)"),
         _flag("RF_DR_HIGH", 3, "2 Mbps when RF_DR_LOW = 0"),
         Field("RF_PWR", 2, 0, "PA level; chip dependent, see radio summary"),
     )),
@@ -117,7 +117,8 @@ REGISTERS: tuple[Register, ...] = (
         Field("ARC_CNT", 3, 0, "Retransmits of the current packet", writable=False),
     )),
     Register(0x09, "RPD", "Received power detector", "00", access="r", fields=(
-        _flag("RPD", 0, "Carrier above -64 dBm on this channel", writable=False),
+        _flag("RPD", 0, "Carrier detected on this channel (nRF24L01+ > -64 dBm, Si24R1 > -60 dBm)",
+              writable=False),
     )),
     Register(0x0A, "RX_ADDR_P0", "RX address pipe 0", "E7E7E7E7E7", size=5),
     Register(0x0B, "RX_ADDR_P1", "RX address pipe 1", "C2C2C2C2C2", size=5),
@@ -145,16 +146,16 @@ REGISTER_BY_NAME: dict[str, Register] = {r.name: r for r in REGISTERS}
 
 #: Output power per RF_PWR code. The nRF24L01+ uses bits 2:1 (bit 0 is "don't care");
 #: the Si24R1 uses all three bits and goes up to +7 dBm.
-#: NOTE: the Si24R1 row has not yet been checked against the Si24R1 datasheet text.
+#: Si24R1 row: Si24R1 datasheet Rev 1.2 (2024-04-03), RF_SETUP, p. 22.
 PA_TABLES: dict[str, dict[int, str]] = {
     "nrf24l01p": {0: "-18 dBm", 1: "-12 dBm", 2: "-6 dBm", 3: "0 dBm"},
     "si24r1": {0: "-12 dBm", 1: "-6 dBm", 2: "-4 dBm", 3: "0 dBm",
                4: "+1 dBm", 5: "+3 dBm", 6: "+4 dBm", 7: "+7 dBm"},
 }
 CHIPS = tuple(PA_TABLES)
-#: Reset values that differ from the nRF24L01+ datasheet. Si24R1 RF_SETUP powers up as
-#: 0x0F (observed on the lab board after PWRON_RESET, JOURNAL.md session 3).
-CHIP_RESETS: dict[str, dict[int, str]] = {"si24r1": {0x06: "0F"}}
+#: Received-power detector threshold of register 0x09 (nRF24L01+ "RPD"; the Si24R1
+#: datasheet calls it "RSSI": 0 means received power below -60 dBm).
+CARRIER_THRESHOLD_DBM = {"nrf24l01p": -64, "si24r1": -60}
 DEFAULT_CHIP = "si24r1"  # the PA+LNA module used in this lab (see JOURNAL.md)
 
 
@@ -254,8 +255,8 @@ def decode_radio(snap: dict[str, Any], chip: str = DEFAULT_CHIP) -> dict[str, An
             "addr": reg.addr,
             "name": reg.name,
             "hex": value.hex().upper() if reg.size == 1 else _addr_text(value, reg.size),
-            "reset": CHIP_RESETS.get(chip, {}).get(reg.addr, reg.reset),
-            "changed": value.hex().upper() != CHIP_RESETS.get(chip, {}).get(reg.addr, reg.reset),
+            "reset": reg.reset,  # identical in the nRF24L01+ and Si24R1 datasheets
+            "changed": value.hex().upper() != reg.reset,
             "fields": [],
         }
         if reg.size == 1:
@@ -308,6 +309,8 @@ def decode_radio(snap: dict[str, Any], chip: str = DEFAULT_CHIP) -> dict[str, An
             warnings.append("RF_DR_LOW and RF_DR_HIGH are both set (reserved combination).")
         pa = rf & 0x07
         summary["power"] = PA_TABLES[chip][pa >> 1 if chip == "nrf24l01p" else pa]
+        if rf & 0x10:
+            warnings.append("PLL_LOCK is set: test-only on the nRF24L01+, reserved (must be 0) on the Si24R1.")
         if rf & 0x80:
             warnings.append("CONT_WAVE is on: the radio is transmitting a constant carrier.")
     aw = None
@@ -340,6 +343,7 @@ def decode_radio(snap: dict[str, Any], chip: str = DEFAULT_CHIP) -> dict[str, An
         summary["retries"] = byte[0x08] & 0x0F
     if 0x09 in byte:
         summary["carrier"] = bool(byte[0x09] & 0x01)
+        summary["carrier_threshold_dbm"] = CARRIER_THRESHOLD_DBM[chip]
 
     width = aw or 5
     p1 = raw.get(0x0B, b"")
@@ -357,7 +361,8 @@ def decode_radio(snap: dict[str, Any], chip: str = DEFAULT_CHIP) -> dict[str, An
             "auto_ack": bool(byte.get(0x01, 0) >> p & 1),
             "address": _addr_text(addr, width) if addr else None,
             "width": byte.get(0x11 + p, 0) & 0x3F,
-            "dynamic": dyn_global and bool(byte.get(0x1C, 0) >> p & 1),
+            # DPL_Px needs FEATURE.EN_DPL and ENAA_Px too (both datasheets, DYNPD).
+            "dynamic": dyn_global and bool(byte.get(0x1C, 0) >> p & 1) and bool(byte.get(0x01, 0) >> p & 1),
         })
     summary["tx_address"] = _addr_text(raw[0x10], width) if 0x10 in raw else None
     if summary.get("mode") == "RX":
