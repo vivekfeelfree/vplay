@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from vplay import hostinfo
 from vplay.config import Config, load_config
@@ -47,6 +48,15 @@ class DeviceSession:
         with self._lock:
             self._close_unlocked()
 
+    def close_now(self) -> None:
+        """Close the transport without waiting for the lock (unblocks a stuck ``claim``)."""
+        t = self._transport
+        if t is not None:
+            try:
+                t.close()
+            except Exception:
+                pass
+
     def _close_unlocked(self) -> None:
         if self._transport is not None:
             try:
@@ -61,6 +71,20 @@ class DeviceSession:
             self._ensure_open_unlocked()
             assert self._transport is not None
             return self._transport
+
+    @contextmanager
+    def claim(self) -> Iterator[RawRepl]:
+        """Hold the link for a long-running program (e.g. the telemetry agent).
+
+        Other callers block until the ``with`` block exits. The yielded RawRepl's
+        ``transport`` may be written from another thread while ``exec`` is reading.
+        """
+        with self._lock:
+            try:
+                yield self._ensure_open_unlocked()
+            except TransportError:
+                self._close_unlocked()
+                raise
 
     def exec(
         self,

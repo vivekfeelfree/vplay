@@ -56,6 +56,8 @@ vplay/
 │   ├── flasher.py              # Cross-platform esptool firmware flasher
 │   ├── terminal.py             # Cross-platform interactive REPL terminal
 │   ├── payloads/               # 18 standalone MicroPython device payloads (.py)
+│   ├── agent/                  # Resident telemetry agent: host session + device/vplay_agent.py
+│   ├── decode.py               # nRF24/Si24R1 register map, GPIO/IO_MUX & board decoders
 │   ├── web/                    # Local Web Control Center (http://127.0.0.1:8080)
 │   └── cli.py                  # Unified `vplay` CLI entry point
 ├── scripts/                    # Portable CLI/script wrappers + server.sh & server.ps1
@@ -134,6 +136,10 @@ vplay/
 | `vplay repl` | Open an interactive MicroPython REPL terminal |
 | `vplay flash` | Flash `ESP32_GENERIC-v1.22.2.bin` onto the ESP32 |
 | `vplay web` | Start the Web Control Center on `http://127.0.0.1:8080` |
+| `vplay agent watch` | Upload & run the resident telemetry agent; stream decoded radio, GPIO and board state (`--json` for JSON lines) |
+| `vplay agent snapshot` | Print every nRF24 register with decoded fields, pipes, pin roles and wiring warnings |
+| `vplay agent set <FIELD> <VALUE>` | Write a radio register/field by name with read-back, e.g. `RF_CH 58`, `SETUP_AW "3 bytes"`, `CONFIG.PWR_UP on` |
+| `vplay agent schema` | Print the register & command schema (JSON) the UI is built from |
 
 ---
 

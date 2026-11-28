@@ -1,0 +1,314 @@
+"""vplay resident telemetry agent (MicroPython, runs ON the ESP32).
+
+Uploaded to ``/vplay_agent.py`` by the host and started over the Raw REPL with
+``vplay_agent.run(pins)``. It never changes hardware state on its own: it only
+reports raw values (registers, memory, pin muxing) and executes explicit commands.
+All decoding happens on the host so it can be unit-tested.
+
+Wire protocol (one message per line, both directions are JSON):
+    device -> host : ``@V {"t": <type>, "ms": <ticks_ms>, ...}``
+    host -> device : ``{"id": <int>, "c": <command>, ...}`` + ``\\n``
+"""
+
+import binascii
+import gc
+import json
+import machine
+import os
+import select
+import sys
+import time
+
+VERSION = "1"
+PREFIX = "@V "
+
+GPIO_BASE = 0x3FF44000
+IOMUX_BASE = 0x3FF49000
+# RTC_IO pad registers DR_REG_RTCIO_BASE + 0x84..0xB0 (PAD_DAC1/2, XTAL_32K, TOUCH_PAD0-7).
+# On ESP32 the pulls of RTC-capable pins live here, not in IO_MUX FUN_PU/FUN_PD.
+RTCIO_BASE = 0x3FF48400
+RTC_PAD_OFFS = tuple(range(0x84, 0xB4, 4))
+# IO_MUX_x_REG offsets (ESP32 TRM, IO_MUX register summary).
+IOMUX_OFF = {
+    36: 0x04, 39: 0x10, 34: 0x14, 35: 0x18, 32: 0x1C, 33: 0x20, 25: 0x24, 26: 0x28,
+    27: 0x2C, 14: 0x30, 12: 0x34, 13: 0x38, 15: 0x3C, 2: 0x40, 0: 0x44, 4: 0x48,
+    16: 0x4C, 17: 0x50, 5: 0x6C, 18: 0x70, 19: 0x74, 21: 0x7C, 22: 0x80, 3: 0x84,
+    1: 0x88, 23: 0x8C,
+}
+PINS = tuple(sorted(IOMUX_OFF))
+INPUT_ONLY = (34, 35, 36, 39)
+LINK_PINS = (1, 3)  # UART0 = the USB serial link to the host
+ADC1_PINS = (32, 33, 34, 35, 36, 39)
+
+# nRF24L01+ register map: (address, size in bytes)
+RADIO_REGS = tuple((a, 5 if a in (0x0A, 0x0B, 0x10) else 1) for a in tuple(range(0x18)) + (0x1C, 0x1D))
+RADIO_READ_ONLY = (0x08, 0x09, 0x17)
+
+
+def _hex(b):
+    return binascii.hexlify(b).decode()
+
+
+def _rd(addr):
+    return machine.mem32[addr] & 0xFFFFFFFF
+
+
+class Radio:
+    def __init__(self, p):
+        self.csn = machine.Pin(p["csn"], machine.Pin.OUT, value=1)
+        self.ce = machine.Pin(p["ce"], machine.Pin.OUT)  # keeps the current CE level
+        try:
+            machine.SPI(p["spi_id"]).deinit()
+        except Exception:
+            pass
+        self.spi = machine.SPI(
+            p["spi_id"], baudrate=p["spi_baudrate"], polarity=0, phase=0,
+            sck=machine.Pin(p["sck"]), mosi=machine.Pin(p["mosi"]), miso=machine.Pin(p["miso"]),
+        )
+
+    def xfer(self, tx):
+        rx = bytearray(len(tx))
+        self.csn(0)
+        try:
+            self.spi.write_readinto(tx, rx)
+        finally:
+            self.csn(1)
+        return rx
+
+    def read(self, reg, n=1):
+        rx = self.xfer(bytes([reg & 0x1F]) + b"\xff" * n)
+        return rx[0], bytes(rx[1:])
+
+    def write(self, reg, data):
+        return self.xfer(bytes([0x20 | (reg & 0x1F)]) + bytes(data))[0]
+
+    def snapshot(self):
+        regs = {}
+        status = None
+        for addr, size in RADIO_REGS:
+            st, val = self.read(addr, size)
+            if status is None:
+                status = st
+            regs["%02X" % addr] = _hex(val)
+        return {"st": status, "ce": self.ce.value(), "r": regs}
+
+
+class Agent:
+    def __init__(self, pins):
+        self.pins = pins
+        self.radio_pins = tuple(pins[k] for k in ("sck", "mosi", "miso", "csn", "ce"))
+        self.radio = Radio(pins)
+        self.rates = {"board": 1000, "gpio": 250, "radio": 250}
+        self.due = {"board": 0, "gpio": 0, "radio": 0}
+        self.poll = select.poll()
+        self.poll.register(sys.stdin, select.POLLIN)
+        self.stdin = getattr(sys.stdin, "buffer", sys.stdin)
+        self.line = bytearray()
+
+    # --------------------------------------------------------------- output
+
+    def emit(self, t, d):
+        d["t"] = t
+        d["ms"] = time.ticks_ms()
+        sys.stdout.write(PREFIX + json.dumps(d) + "\n")
+
+    def hello(self):
+        import ubinascii
+
+        causes = {}
+        for name in ("PWRON_RESET", "HARD_RESET", "WDT_RESET", "DEEPSLEEP_RESET", "SOFT_RESET"):
+            if hasattr(machine, name):
+                causes[getattr(machine, name)] = name
+        rc = machine.reset_cause()
+        self.emit("hello", {
+            "agent": VERSION,
+            "fw": sys.version,
+            "machine": os.uname().machine,
+            "uid": ubinascii.hexlify(machine.unique_id()).decode(),
+            "reset": causes.get(rc, str(rc)),
+            "strap": _rd(GPIO_BASE + 0x38),
+            "pins": self.pins,
+        })
+
+    def board(self):
+        fs = os.statvfs("/")
+        try:
+            import esp32
+
+            temp = esp32.raw_temperature()
+        except Exception:
+            temp = None
+        return {
+            "freq": machine.freq(),
+            "free": gc.mem_free(),
+            "alloc": gc.mem_alloc(),
+            "temp_f": temp,
+            "fs": [fs[0], fs[2], fs[3]],
+        }
+
+    def gpio(self):
+        return {
+            "out": _rd(GPIO_BASE + 0x04),
+            "out1": _rd(GPIO_BASE + 0x10),
+            "en": _rd(GPIO_BASE + 0x20),
+            "en1": _rd(GPIO_BASE + 0x2C),
+            "in": _rd(GPIO_BASE + 0x3C),
+            "in1": _rd(GPIO_BASE + 0x40),
+            "pins": PINS,
+            "mux": [_rd(IOMUX_BASE + IOMUX_OFF[p]) for p in PINS],
+            "osel": [_rd(GPIO_BASE + 0x530 + 4 * p) & 0x7FF for p in PINS],
+            "rtc": [_rd(RTCIO_BASE + o) for o in RTC_PAD_OFFS],
+        }
+
+    def send(self, kind):
+        if kind == "board":
+            self.emit("board", self.board())
+        elif kind == "gpio":
+            self.emit("gpio", self.gpio())
+        else:
+            self.emit("radio", self.radio.snapshot())
+
+    # ------------------------------------------------------------- commands
+
+    def _check_gpio_writable(self, pin):
+        if pin not in PINS:
+            raise ValueError("GPIO%d is not on the header" % pin)
+        if pin in LINK_PINS:
+            raise ValueError("GPIO%d carries the USB serial link" % pin)
+        if pin in self.radio_pins:
+            raise ValueError("GPIO%d is wired to the radio" % pin)
+        if pin in INPUT_ONLY:
+            raise ValueError("GPIO%d is input-only" % pin)
+
+    def handle(self, req):
+        c = req.get("c")
+        if c == "ping":
+            return "pong"
+        if c == "snapshot":
+            for k in ("board", "gpio", "radio"):
+                self.send(k)
+            return None
+        if c == "rates":
+            for k in ("board", "gpio", "radio"):
+                if k in req:
+                    v = int(req[k])
+                    if k == "board":
+                        v = min(max(v, 250), 10000)  # board doubles as the heartbeat
+                    elif v:
+                        v = min(max(v, 50), 10000)
+                    self.rates[k] = v
+                    self.due[k] = 0
+            return self.rates
+        if c in ("reg_write", "reg_bits"):
+            reg = int(req["reg"])
+            size = dict(RADIO_REGS).get(reg)
+            if size is None or reg in RADIO_READ_ONLY:
+                raise ValueError("register 0x%02X is not writable" % reg)
+            if c == "reg_bits":
+                if size != 1:
+                    raise ValueError("reg_bits needs a 1-byte register")
+                mask = int(req["mask"]) & 0xFF
+                cur = self.radio.read(reg)[1][0]
+                data = bytes([(cur & ~mask) | (int(req["val"]) & mask)])
+            else:
+                val = req["val"]
+                data = bytes(val) if isinstance(val, list) else bytes([int(val) & 0xFF])
+                if len(data) != size:
+                    raise ValueError("register 0x%02X takes %d byte(s)" % (reg, size))
+            self.radio.write(reg, data)
+            back = self.radio.read(reg, size)[1]
+            self.send("radio")
+            return {"reg": reg, "wrote": _hex(data), "read": _hex(back)}
+        if c == "ce":
+            self.radio.ce(1 if req["level"] else 0)
+            self.send("radio")
+            return {"ce": self.radio.ce.value()}
+        if c in ("flush_rx", "flush_tx"):
+            self.radio.xfer(bytes([0xE2 if c == "flush_rx" else 0xE1]))
+            self.send("radio")
+            return None
+        if c == "gpio_out":
+            pin = int(req["pin"])
+            self._check_gpio_writable(pin)
+            machine.Pin(pin, machine.Pin.OUT, value=1 if req["level"] else 0)
+            self.send("gpio")
+            return {"pin": pin}
+        if c == "gpio_in":
+            pin = int(req["pin"])
+            self._check_gpio_writable(pin)
+            pull = {"up": machine.Pin.PULL_UP, "down": machine.Pin.PULL_DOWN}.get(req.get("pull"))
+            machine.Pin(pin, machine.Pin.IN, pull)
+            self.send("gpio")
+            return {"pin": pin}
+        if c == "adc":
+            pin = int(req["pin"])
+            if pin not in ADC1_PINS or pin in self.radio_pins:
+                raise ValueError("GPIO%d is not a free ADC1 pin" % pin)
+            adc = machine.ADC(machine.Pin(pin), atten=machine.ADC.ATTN_11DB)
+            res = {"pin": pin, "raw": adc.read_u16(), "uv": adc.read_uv()}
+            self.send("gpio")
+            return res
+        if c == "freq":
+            hz = int(req["hz"])
+            if hz not in (80000000, 160000000, 240000000):
+                raise ValueError("CPU frequency must be 80, 160 or 240 MHz")
+            machine.freq(hz)
+            self.send("board")
+            return {"freq": machine.freq()}
+        raise ValueError("unknown command %r" % c)
+
+    def dispatch(self, line):
+        rid = None
+        try:
+            if not isinstance(line, str):
+                line = line.decode()
+            req = json.loads(line)
+            rid = req.get("id")
+            res = self.handle(req)
+            self.emit("ack", {"id": rid, "ok": True, "res": res})
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            self.emit("ack", {"id": rid, "ok": False, "err": "%s: %s" % (type(e).__name__, e)})
+
+    # ----------------------------------------------------------------- loop
+
+    def pump_input(self):
+        # Read raw bytes: a corrupted byte must become an error ack, not a UnicodeError
+        # that kills the agent.
+        while self.poll.poll(0):
+            ch = self.stdin.read(1)
+            if not ch:
+                break
+            if isinstance(ch, str):
+                ch = ch.encode()
+            if ch == b"\n":
+                line, self.line = bytes(self.line), bytearray()
+                if line:
+                    self.dispatch(line)
+            elif ch != b"\r":
+                self.line += ch
+                if len(self.line) > 1024:
+                    self.line = bytearray()
+
+    def run(self):
+        self.hello()
+        while True:
+            now = time.ticks_ms()
+            for kind in ("board", "gpio", "radio"):
+                rate = self.rates[kind]
+                if rate and time.ticks_diff(now, self.due[kind]) >= 0:
+                    self.due[kind] = time.ticks_add(now, rate)
+                    try:
+                        self.send(kind)
+                    except KeyboardInterrupt:
+                        raise
+                    except Exception as e:
+                        self.emit("log", {"msg": "%s read failed: %s" % (kind, e)})
+            self.poll.poll(5)
+            self.pump_input()
+
+
+def run(pins):
+    gc.collect()
+    Agent(pins).run()

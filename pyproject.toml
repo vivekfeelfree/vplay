@@ -29,6 +29,7 @@ include = ["vplay*"]
 [tool.setuptools.package-data]
 "vplay.payloads" = ["*.py"]
 "vplay.web" = ["static/*"]
+"vplay.agent" = ["device/*.py"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

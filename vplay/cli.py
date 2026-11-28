@@ -9,6 +9,10 @@ Subcommands
 * ``vplay repl``               open an interactive MicroPython REPL terminal
 * ``vplay flash [FIRMWARE]``   flash MicroPython firmware onto the ESP32
 * ``vplay web``                launch the Web Control Center (http://127.0.0.1:8080)
+* ``vplay agent watch``        run the telemetry agent and print decoded radio/GPIO/board state
+* ``vplay agent snapshot``     print one decoded snapshot (``--json`` for machine-readable)
+* ``vplay agent set F V``      write a radio register or field by name, e.g. ``RF_CH 58``
+* ``vplay agent schema``       print the register/command schema the UI is built from
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pathlib import Path
 
 from vplay import __version__, hostinfo
 from vplay.config import Config, load_config
+from vplay.decode import CHIPS, DEFAULT_CHIP, LINK_PINS
 from vplay.device import DeviceSession
 from vplay.payloads import PRESET_LIST, PRESETS, get_preset
 from vplay.transport import BACKENDS, TransportError, resolve_backend
@@ -65,6 +70,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_web = sub.add_parser("web", help="Start the local Web Control Center dashboard")
     p_web.add_argument("--bind", help="Bind address (default: 127.0.0.1)")
     p_web.add_argument("--web-port", type=int, help="HTTP port (default: 8080)")
+
+    p_agent = sub.add_parser("agent", help="Run the resident telemetry agent on the ESP32")
+    p_agent.add_argument("--chip", choices=CHIPS, default=DEFAULT_CHIP,
+                         help=f"Radio chip, for the PA power table (default: {DEFAULT_CHIP})")
+    p_agent.add_argument("--json", action="store_true", help="Print decoded messages as JSON")
+    p_agent.add_argument("--reinstall", action="store_true", help="Re-upload the agent even if unchanged")
+    agent_sub = p_agent.add_subparsers(dest="agent_action")
+    p_watch = agent_sub.add_parser("watch", help="Stream decoded telemetry until Ctrl+C (default)")
+    p_watch.add_argument("--radio-ms", type=int, help="Radio report interval in ms (0 = off)")
+    p_watch.add_argument("--gpio-ms", type=int, help="GPIO report interval in ms (0 = off)")
+    agent_sub.add_parser("snapshot", help="Print one decoded board/GPIO/radio snapshot and exit")
+    p_set = agent_sub.add_parser("set", help="Write a radio register or field, e.g. RF_CH 58")
+    p_set.add_argument("field", help="REGISTER, REGISTER.FIELD, FIELD or 0xADDR")
+    p_set.add_argument("value", help="Number (58, 0x3A), on/off, or a named value ('2 bytes')")
+    agent_sub.add_parser("schema", help="Print the register & command schema as JSON")
 
     return parser
 
@@ -193,6 +213,181 @@ def cmd_exec(cfg: Config, args: argparse.Namespace) -> int:
         return 1
 
 
+def _fields_text(reg: dict) -> str:
+    return "  ".join(
+        f"{f['name']}={f['label'] if f['label'] is not None else f['value']}" for f in reg["fields"]
+    )
+
+
+def _print_radio(radio: dict) -> None:
+    s = radio["summary"]
+    parts = [
+        f"mode={s.get('mode', '?')}",
+        f"ch={s.get('channel', '?')} ({s.get('freq_mhz', '?')} MHz)",
+        f"rate={s.get('data_rate', '?')}",
+        f"pwr={s.get('power', '?')}",
+        f"crc={s.get('crc', '?')}",
+        f"aw={s.get('address_width', '?')}",
+    ]
+    fifo = s.get("fifo")
+    if fifo:
+        parts.append(f"fifo rx={fifo['rx']} tx={fifo['tx']}")
+    if s.get("irq"):
+        parts.append("irq=" + ",".join(s["irq"]))
+    if s.get("carrier"):
+        parts.append("CARRIER")
+    print("radio  " + "  ".join(parts), flush=True)
+
+
+def _print_snapshot(state: dict) -> None:
+    hello = state.get("hello", {})
+    print(f"board  {hello.get('machine')}  uid={hello.get('uid')}  reset={hello.get('reset_cause')}")
+    board = state.get("board")
+    if board:
+        heap = board["heap"]
+        print(f"       {board['cpu_mhz']} MHz  heap {heap['used']}/{heap['total']} B ({heap['used_pct']}%)"
+              f"  temp~{board['temp_c_approx']} C (uncalibrated)  fs free {board['fs']['free']} B")
+    radio = state.get("radio")
+    if radio:
+        _print_radio(radio)
+        for p in radio["pipes"]:
+            if p["enabled"]:
+                width = "dyn" if p["dynamic"] else p["width"]
+                print(f"       pipe {p['pipe']}  addr={p['address']}  width={width}  aa={int(p['auto_ack'])}")
+        print(f"       tx addr={radio['summary'].get('tx_address')}")
+        for r in radio["registers"]:
+            mark = "*" if r["changed"] else " "
+            print(f"     {mark} {r['addr']:02X} {r['name']:<12} {r['hex']:<15} {_fields_text(r)}")
+    gpio = state.get("gpio")
+    if gpio:
+        print("gpio")
+        for p in gpio["pins"]:
+            if p["role"] or p["direction"] == "out":
+                print(f"       GPIO{p['pin']:<3} {p['function']:<8} {p['direction']:<3} level={p['level']}"
+                      f"  {p['role'] or ''}")
+    for w in (radio or {}).get("warnings", []) + (gpio or {}).get("warnings", []):
+        print(f"⚠️  {w}")
+
+
+def _agent_set(agent, args: argparse.Namespace) -> int:
+    import time
+
+    from vplay import decode
+
+    res = agent.set(args.field, args.value)
+    print(f"wrote {res['wrote']}  read back {res['read']}")
+    time.sleep(0.1)  # let the radio message triggered by the write arrive
+    reg, _ = decode.find_field(args.field)
+    for r in agent.state.get("radio", {}).get("registers", []):
+        if r["addr"] == reg.addr:
+            print(f"{r['name']} = {r['hex']}  {_fields_text(r)}")
+    if res["wrote"] != res["read"] and reg.access == "rw":
+        print("⚠️  Read-back differs from the value written.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _agent_watch(agent, args: argparse.Namespace) -> int:
+    import json
+    import time
+
+    rates = {k: v for k, v in (("radio", args.radio_ms), ("gpio", args.gpio_ms)) if v is not None}
+    if rates:
+        agent.command("rates", **rates)
+    seen_warnings: set[str] = set()
+    last: dict[str, object] = {}
+
+    def on_message(msg: dict, decoded: dict | None) -> None:
+        t = msg.get("t")
+        if args.json:
+            print(json.dumps({"t": t, "ms": msg.get("ms"), "data": decoded or msg}), flush=True)
+            return
+        if t == "log":
+            print(f"log    {msg.get('msg')}", flush=True)
+        if decoded is None:
+            return
+        if t == "radio":
+            key = json.dumps(decoded["summary"], sort_keys=True)
+            if key != last.get("radio"):
+                last["radio"] = key
+                _print_radio(decoded)
+        elif t == "gpio":
+            levels = {p["pin"]: (p["direction"], p["level"]) for p in decoded["pins"]}
+            prev = last.get("gpio")
+            last["gpio"] = levels
+            if prev:
+                for p in decoded["pins"]:
+                    if p["pin"] in LINK_PINS:
+                        continue  # UART0 TX/RX toggle with every byte of the link itself
+                    if prev.get(p["pin"]) != levels[p["pin"]]:
+                        print(f"gpio   GPIO{p['pin']} {p['direction']} level={p['level']}"
+                              f"  {p['role'] or ''}", flush=True)
+        for w in decoded.get("warnings", []):
+            if w not in seen_warnings:
+                seen_warnings.add(w)
+                print(f"⚠️  {w}", flush=True)
+
+    agent.command("snapshot")
+    time.sleep(0.3)
+    if not args.json:
+        # Print the full state once, then only changes from it.
+        _print_snapshot(agent.state)
+        print("-- watching (Ctrl+C to stop) --", flush=True)
+        if "radio" in agent.state:
+            last["radio"] = json.dumps(agent.state["radio"]["summary"], sort_keys=True)
+        for kind in ("radio", "gpio"):
+            seen_warnings.update(agent.state.get(kind, {}).get("warnings", []))
+    agent.subscribe(on_message)
+    try:
+        # Short waits: on Windows a blocking Event.wait() can swallow Ctrl+C.
+        while not agent.wait(0.2):
+            pass
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_agent(cfg: Config, args: argparse.Namespace) -> int:
+    import json
+    import time
+
+    from vplay import decode
+    from vplay.agent import AgentError, AgentSession
+
+    action = args.agent_action or "watch"
+    if action == "schema":
+        print(json.dumps(decode.schema(cfg.pins), indent=2))
+        return 0
+    if action == "watch" and not hasattr(args, "radio_ms"):
+        args.radio_ms = args.gpio_ms = None
+
+    try:
+        with DeviceSession(cfg) as dev:
+            agent = AgentSession(dev, chip=args.chip)
+            if agent.install(force=args.reinstall):
+                print("Uploaded agent to /vplay_agent.py", file=sys.stderr)
+            agent.start(install=False)
+            try:
+                if action == "set":
+                    return _agent_set(agent, args)
+                if action == "snapshot":
+                    agent.command("snapshot")
+                    time.sleep(0.3)
+                    if args.json:
+                        print(json.dumps(agent.state, indent=2))
+                    else:
+                        _print_snapshot(agent.state)
+                    return 0
+                return _agent_watch(agent, args)
+            finally:
+                agent.stop()
+                if agent.error is not None and not isinstance(agent.error, KeyboardInterrupt):
+                    print(f"❌ Agent stopped: {agent.error}", file=sys.stderr)
+    except (TransportError, AgentError, KeyError, ValueError) as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     hostinfo.configure_console()
     parser = _build_parser()
@@ -237,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
         except (TransportError, FileNotFoundError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 1
+    if args.subcommand == "agent":
+        return cmd_agent(cfg, args)
     if args.subcommand == "web":
         from vplay.web import run_web_server
 
