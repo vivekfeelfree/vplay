@@ -161,7 +161,8 @@ vplay/
 4. **Controlled survey: the unpaired controller transmits (2026-11-28):**
    * `vplay survey`, 3 interleaved rounds, one controller about 30 cm away, game stick off. With batteries in (idle, button held, or tapped) carrier activity appeared in three bands, about **channels 7-16, 32-41 and 53-56**. It was absent in all three battery-out baselines and present in all three powered rounds.
    * The activity around channels 54-69 (including Session 8's "channel 58") appears in every baseline, so it is ambient (most likely Wi-Fi), not the controller.
-   * Not yet known: whether the controller really spans about 10 channels per band (a strong nearby signal can trigger neighboring channels), and its data rate, address and packet format. Details and raw data: JOURNAL.md Session 10 item 13 and `captures/survey-20261128-together.json`.
+   * Follow-up at a measured 30 cm with lighter Wi-Fi load narrowed this to **channels 11-14, 36-38 and 56-58**. At a measured 2 m nothing was detectable, and the 250K receive setting never detected anything, even when 2M did.
+   * Not yet known: whether each group is one transmit frequency (wider at close range) (a strong nearby signal can trigger neighboring channels), and its data rate, address and packet format. Details and raw data: JOURNAL.md Session 10 item 13 and `captures/survey-20261128-together.json`.
 
 Register and pin facts used by `vplay agent` / `vplay/decode.py` are cross-checked against the sources listed in [datasheets/README.md](./datasheets/README.md#-references-used-by-the-decoder) and against the lab board itself.
 

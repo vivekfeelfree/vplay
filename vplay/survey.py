@@ -161,8 +161,12 @@ def analyze(data: dict[str, Any], baseline: str = "A", alpha: float = 0.05) -> d
     rounds = sorted({r["round"] for r in runs})
     by = {(r["round"], r["condition"]): r["counts"] for r in runs}
     missing = [(rnd, c) for rnd in rounds for c in [baseline, *conds] if (rnd, c) not in by]
-    if missing:
-        raise SurveyError(f"incomplete session, missing runs: {missing}")
+    # A round counts only if every condition ran in it; partial rounds are left out (and
+    # reported) rather than compared unevenly.
+    excluded = sorted({rnd for rnd, _ in missing})
+    rounds = [rnd for rnd in rounds if rnd not in excluded]
+    if not rounds:
+        raise SurveyError(f"no complete round to analyze; missing runs: {missing}")
     threshold = alpha / max(1, n_ch)  # Bonferroni over channels (per condition)
 
     def total(cond: str, ch: int) -> int:
@@ -180,6 +184,8 @@ def analyze(data: dict[str, Any], baseline: str = "A", alpha: float = 0.05) -> d
     baseline_busy = {ch: round(total(baseline, ch) / n, 4) for ch in range(n_ch) if total(baseline, ch)}
     return {
         "rounds": len(rounds),
+        "excluded_rounds": excluded,
+        "missing_runs": missing,
         "samples_per_condition": n,
         "bonferroni_p": threshold,
         "attributed": {c: [r.channel for r in results if r.condition == c and r.attributed] for c in conds},
@@ -195,6 +201,9 @@ def report(data: dict[str, Any], baseline: str = "A") -> str:
         f"listen {data.get('listen_us')} us  {a['rounds']} rounds x {data['passes']} passes",
         f"Samples per condition per channel: {a['samples_per_condition']}; "
         f"attribution needs every round higher than {baseline} AND p < {a['bonferroni_p']:.1e}",
+        *([f"EXCLUDED incomplete round(s) {a['excluded_rounds']}; missing runs {a['missing_runs']}"]
+          if a["excluded_rounds"] else []),
+        *(["NOTE: session marked aborted"] if data.get("aborted") else []),
         "",
         f"Baseline ({baseline}) busy channels (detection rate): "
         + (", ".join(f"{ch}:{r:.3f}" for ch, r in a["baseline_busy"].items()) or "none"),

@@ -14,7 +14,9 @@ This document contains the reverse-engineered hardware architecture and componen
 | "Channels 70–84", "1 Mbps or 250 kbps", 4-byte payload layout below | Hypothesis from typical designs; **contradicted or unconfirmed** by the observations above |
 | Button pads pull to GND when pressed | Hypothesis (typical matrix design), not measured |
 | **The unpaired, idle controller transmits**, with carrier activity in three bands, about channels 7-16, 32-41 and 53-56 (2.407-2.416, 2.432-2.441, 2.453-2.456 GHz) | **Observed** in a controlled survey (JOURNAL.md Session 10 item 13; `captures/survey-20261128-together.json`). Zero or near-zero in all 3 battery-out baselines and higher in all 3 powered rounds. Holding or tapping a button made no visible difference |
-| The controller uses about 10 channels per band, or hops within them | Not established: at 30 cm a strong signal may trigger neighboring channels; the upper band is masked by Wi-Fi above channel 56 |
+| Narrower: activity concentrates in **channels 11-14, 36-38 and 56-58** (strongest 14, 37, 58) | **Observed** at a measured 30 cm with lower Wi-Fi load (JOURNAL.md Session 10 item 14; `captures/survey-20261128-30cm-2M.json`, 2 rounds) |
+| Not detectable at 2 m with this receiver (below the -60 dBm detector threshold) | **Observed** (3 rounds, measured 2 m; `captures/survey-20261128-measured2m-2M.json`) |
+| One frequency per group, with neighbors lit by a strong signal; hopping pattern; data rate | Not established. 250K carrier detection found nothing even when 2M did, so it cannot narrow this down on this module |
 
 ---
 

@@ -189,6 +189,18 @@
        - Where the third band ends, because it is masked by the Wi-Fi above channel 56.
        - What makes the bands coincide with Wi-Fi channels 1/6/11.
        - The z-test treats samples as independent, so its p-values are optimistic. The 3-of-3 rounds with a zero baseline is the robust evidence.
+  14. **Distance and receive-rate sessions (same unpaired controller, game stick off, A = batteries out, B = on and idle; each step swept at 2M and 250K into separate files):**
+     - *Pilot, roughly 2 m (unmeasured), 1 round* (`captures/survey-20261128-pilot-approx2m-*.json`): no controller bands; stopped when the controller was moved to a measured spot.
+     - *Measured 2 m, 3 rounds* (`captures/survey-20261128-measured2m-*.json`):
+       - 2M: **no channel attributed.** The 7-16/32-41 bands never appeared.
+       - 250K: 0 detections in every run.
+       - Round 3 B at 250K is missing (USB disconnect); the analysis excludes that round.
+       - So at 2 m the controller is below the -60 dBm detector threshold.
+     - *Measured 30 cm, 2 rounds* (`captures/survey-20261128-30cm-*.json`), with lower Wi-Fi load after video streaming stopped:
+       - 2M attributed **channels 11-14, 36-38 and 56-58** (2 of 2 rounds; baseline exactly 0 on 11-14 and 36-38).
+       - These are narrower groups inside item 13's bands. One frequency per group plus 1-2 channels of adjacent-channel triggering would fit, but that is not proven, and why item 13's bands were about 10 channels wide is unexplained.
+       - 250K: **0 detections in every run, including steps where 2M saw the controller.** 250K carrier detection is unusable for this on this module (18 of 18 sweeps empty across both sessions).
+     - Not established: exact transmit frequencies, data rate, hopping pattern, packet format.
 * **Open questions:**
   - Whether any RF activity seen so far comes from the controller: Session 8's channels and frames had no gamepad-off baseline (see corrections there).
   - Why a part marked Si24R1 powers up with `RF_SETUP = 0x0F` (revision vs. relabel/clone).

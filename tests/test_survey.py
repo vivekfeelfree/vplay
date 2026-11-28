@@ -131,9 +131,14 @@ def test_analysis_attributes_only_consistent_significant_channels():
     assert "ATTRIBUTED channels [30]" in text and "no channel attributed" in text
 
 
-def test_analysis_rejects_incomplete_session():
-    with pytest.raises(survey.SurveyError, match="missing"):
+def test_analysis_excludes_incomplete_rounds():
+    with pytest.raises(survey.SurveyError, match="no complete round"):
         survey.analyze(_session({(1, "A"): _counts(), (1, "B"): _counts()}))
+    runs = {(1, c): _counts() for c in "ABC"}
+    runs.update({(2, "A"): _counts(), (2, "B"): _counts()})  # round 2 lost its C run
+    a = survey.analyze(_session(runs))
+    assert a["rounds"] == 1 and a["excluded_rounds"] == [2] and a["missing_runs"] == [(2, "C")]
+    assert "EXCLUDED incomplete round(s) [2]" in survey.report(_session(runs))
 
 
 def test_run_session_interleaves_and_keeps_partial_record(monkeypatch, tmp_path):
