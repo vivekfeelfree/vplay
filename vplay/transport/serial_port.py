@@ -7,6 +7,7 @@ Driver"). The board is found automatically by its USB VID:PID.
 from __future__ import annotations
 
 import errno
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -126,6 +127,10 @@ def _is_busy_error(exc: Exception) -> bool:
     )
 
 
+#: Port read timeout. Set once at open: changing it reconfigures the UART on Windows.
+_POLL_TIMEOUT = 0.01
+
+
 class SerialTransport(Transport):
     backend = "serial"
 
@@ -161,7 +166,7 @@ class SerialTransport(Transport):
         ser = serial.Serial()
         ser.port = self._port_name
         ser.baudrate = self._baudrate
-        ser.timeout = 0
+        ser.timeout = _POLL_TIMEOUT  # fixed for the port's lifetime, see read()
         ser.write_timeout = 2
         ser.dtr = False
         ser.rts = False
@@ -200,14 +205,22 @@ class SerialTransport(Transport):
 
     def read(self, max_bytes: int = 4096, timeout: float = 0.05) -> bytes:
         ser = self._require()
+        # Never assign ser.timeout here: on Windows every assignment reprograms the
+        # UART (SetCommTimeouts + SetCommState), which drops or corrupts bytes that a
+        # concurrent write() is sending, e.g. commands to the resident agent.
+        deadline = time.monotonic() + timeout
         try:
-            ser.timeout = timeout
-            first = ser.read(1)
-            if not first:
-                return b""
-            waiting = ser.in_waiting
-            rest = ser.read(min(waiting, max_bytes - 1)) if waiting and max_bytes > 1 else b""
-            return first + rest
+            while True:
+                waiting = ser.in_waiting
+                if waiting:
+                    return ser.read(min(waiting, max_bytes))
+                if time.monotonic() >= deadline:
+                    return b""
+                first = ser.read(1)  # waits at most _POLL_TIMEOUT
+                if first:
+                    waiting = ser.in_waiting
+                    rest = ser.read(min(waiting, max_bytes - 1)) if waiting and max_bytes > 1 else b""
+                    return first + rest
         except serial.SerialException as exc:
             raise TransportError(f"Read from {self._port_name} failed: {exc}") from exc
 
