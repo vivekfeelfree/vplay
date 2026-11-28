@@ -94,7 +94,7 @@
      - `RF_SETUP (0x06)`: `0x0F` (Si24R1 High Power +7dBm, 2Mbps mode)
      - `STATUS (0x07)`: `0x0E` (RX_EMPTY, clear interrupts)
      - `TX_ADDR (0x10)`: `0xE7 0xE7 0xE7 0xE7 0xE7` (5-byte address)
-     - ⚠️ *Correction (2026-11-28, Session 10):* `RF_SETUP = 0x0F` is **not** the reset value. Both the nRF24L01+ and the Si24R1 (Rev 1.2) datasheets give `0x0E`. The other four values above do match. `0x0F` is what the `rf_sweep` / `sniffer_live` / `promiscuous` presets (added in Session 6) write, so it was probably left over from an earlier run.
+     - ⚠️ *Correction (2026-11-28, Session 10):* `RF_SETUP = 0x0F` is **not** the reset value. Both the nRF24L01+ and the Si24R1 (Rev 1.2) datasheets give `0x0E`. The other four values above do match. A power-cycle test in Session 10 showed `0x0F` really is this module's power-on value, so the reading above was right for this hardware. Only "textbook" is wrong: the module deviates from its datasheet.
   3. **Milestone Status:** **Milestone 3 100% COMPLETE & VERIFIED.** Transitioning to **Milestone 4: 2.4GHz RF Airlink Sniffing & Bitmask Mapping**.
   4. **Web Server USB Timeout & Script Interrupt Fix:**
      - *Issue:* Running `sniffer_live` previously locked the ESP32 in an 8-second blocking loop while `web_server.py` timed out after 4 seconds, causing serial buffer desynchronization.
@@ -146,7 +146,7 @@
      - `RF_SETUP` resets to `0x0E`, which corrects Session 7.
      - The datasheet warns that addresses whose top byte is `0x00/0xFF/0x55/0xAA/0xA5/0x5A` "may lead to receiving failure", which applies to the `55 55 55` sniffing trick.
   6. **Strapping pins (ESP32 datasheet v5.3 §3):** MISO on GPIO12 is MTDI. High at reset selects a 1.8 V VDD_SDIO, which a 3.3 V-flash DevKit cannot boot from. CSN on GPIO15 is MTDO (boot log/SDIO timing). Both are now flagged by the agent.
+  7. **RF_SETUP power-on value (resolved):** The first idea was that `0x0F` was left over from a preset. A cold read after unplugging showed `0x0F` again, with uptime 35 s, a stock `boot.py` and no `main.py`. That did not prove the radio lost power, so a marker test followed: write `RF_SETUP = 0x0E` and `RF_CH = 42` (`0x2A`), unplug for about 5 s, replug. The result was `RF_CH = 0x02` (radio did lose power) and `RF_SETUP = 0x0F`. **This module powers up at `0x0F` (2 Mbps, +7 dBm), not the datasheet's `0x0E`.** It may be a clone or a different silicon revision.
 * **Open questions:**
-  - Cold power-on value of `RF_SETUP` (unplug, then `vplay agent snapshot`) to confirm the `0x0F` origin.
   - Physical marking of the transceiver and PA/LNA chips (registers cannot tell Si24R1 from nRF24L01+).
   - The controller's true data rate and framing (the 2 Mbps capture does not establish it).

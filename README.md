@@ -147,7 +147,7 @@ vplay/
 
 1. **Transceiver Registers Read Over SPI:**
    * `CONFIG = 0x08`, `EN_AA = 0x3F`, `STATUS = 0x0E`, `TX_ADDR = E7:E7:E7:E7:E7` match the reset values in both the nRF24L01+ and Si24R1 datasheets.
-   * `RF_SETUP` reads `0x0F` (2 Mbps, +7 dBm on the Si24R1), but **both datasheets give a reset value of `0x0E`** (2 Mbps; +4 dBm on the Si24R1). Several presets (`rf_sweep`, `sniffer_live`, `promiscuous`, `isolator`, `button_mapper`, `live_exercise`) write `0x0F`, and the radio keeps its registers across ESP32 resets, so the most likely explanation is an earlier preset run. Not yet confirmed with a cold power-on read.
+   * `RF_SETUP` reads `0x0F` (2 Mbps, +7 dBm on the Si24R1), but **both datasheets give a reset value of `0x0E`** (2 Mbps; +4 dBm on the Si24R1). A power-cycle test confirmed `0x0F` is this module's own power-on value: `RF_SETUP = 0x0E` and `RF_CH = 42` were written, the board was unplugged, and it came back with `RF_CH = 0x02`, proving the radio lost power, but `RF_SETUP = 0x0F`. So this module does not follow the Si24R1 datasheet here (possibly a clone or another silicon revision). `vplay agent snapshot` marks it `*` because it differs from the datasheet.
 2. **Frequency Hopping Spread Spectrum (FHSS):**
    * Carrier activity observed on **Channel 38 (2.438 GHz)**, **Channel 48 (2.448 GHz)**, and **Channel 58 (2.458 GHz)**, i.e. across 2.438–2.458 GHz.
 3. **Airlink Packet Interception Breakthrough:**

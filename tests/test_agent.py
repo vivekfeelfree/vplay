@@ -23,8 +23,8 @@ from vplay.transport import Transport
 
 # --------------------------------------------------------------- fake radio
 
-# Datasheet resets, except RF_SETUP: the lab board reads 0x0F (+7 dBm) where both
-# datasheets give 0x0E, so something raised the power after the radio powered up.
+# Datasheet resets, except RF_SETUP: the lab module powers up at 0x0F (+7 dBm) where
+# both datasheets give 0x0E (confirmed by a power-cycle marker test, JOURNAL Session 10).
 RESET = {r.addr: bytes.fromhex(r.reset) for r in decode.REGISTERS}
 RESET[0x06] = b"\x0f"
 
